@@ -82,8 +82,15 @@ export class EditorialFilesService implements OnModuleInit, OnModuleDestroy {
   async reserve(input: ReserveEditorialFile, userId: string) {
     const fileName = input.fileName.trim();
     const rules = editorialFileRules[input.kind];
+    const hasInvalidPathCharacter =
+      fileName.includes('/') ||
+      fileName.includes('\\') ||
+      [...fileName].some((character) => {
+        const code = character.charCodeAt(0);
+        return code <= 0x1f || code === 0x7f;
+      });
     if (
-      /[\\/\u0000-\u001f\u007f]/u.test(fileName) ||
+      hasInvalidPathCharacter ||
       extname(fileName).toLowerCase() !== rules.extension
     ) {
       throw new BadRequestException(

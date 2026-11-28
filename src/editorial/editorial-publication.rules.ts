@@ -47,9 +47,7 @@ export function validatePublication(
     !videos.length &&
     !files.some((file) => file.kind === EditorialFileKind.PDF)
   ) {
-    throw new BadRequestException(
-      'Agrega instrucciones, un PDF o una cápsula',
-    );
+    throw new BadRequestException('Agrega instrucciones, un PDF o una cápsula');
   }
 
   const englishFields = [

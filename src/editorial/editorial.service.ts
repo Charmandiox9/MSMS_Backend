@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import {
   EditorialAction,
-  EditorialFileKind,
   EditorialFileStatus,
   EditorialKind,
   EditorialStatus,
@@ -280,7 +279,7 @@ export class EditorialService {
       input,
       actorId,
       EditorialAction.PUBLISHED,
-      async (_tx, entry) => {
+      (_tx, entry) => {
         const revision =
           entry.draft ??
           (entry.status === EditorialStatus.ARCHIVED ? entry.published : null);
@@ -312,7 +311,7 @@ export class EditorialService {
       input,
       actorId,
       EditorialAction.ARCHIVED,
-      async (_tx, entry) => {
+      (_tx, entry) => {
         if (entry.status !== EditorialStatus.PUBLISHED)
           throw new BadRequestException(
             'Solo se pueden archivar publicaciones',
@@ -335,7 +334,7 @@ export class EditorialService {
       input,
       actorId,
       featured ? EditorialAction.FEATURED : EditorialAction.UNFEATURED,
-      async (_tx, entry) => {
+      (_tx, entry) => {
         if (
           entry.status !== EditorialStatus.PUBLISHED ||
           entry.kind !== EditorialKind.NEWS
@@ -430,7 +429,9 @@ export class EditorialService {
       entry: Prisma.EditorialEntryGetPayload<{
         include: typeof managedInclude;
       }>,
-    ) => Promise<Prisma.EditorialEntryUncheckedUpdateInput>,
+    ) =>
+      | Prisma.EditorialEntryUncheckedUpdateInput
+      | Promise<Prisma.EditorialEntryUncheckedUpdateInput>,
   ) {
     return this.transaction(async (tx) => {
       const entry = await tx.editorialEntry.findUnique({
