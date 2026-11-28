@@ -1,5 +1,8 @@
 import { ConfigService } from '@nestjs/config';
-import { NotificationsService } from './notifications.service';
+import {
+  NotificationRejectedError,
+  NotificationsService,
+} from './notifications.service';
 
 describe('NotificationsService', () => {
   const message = { to: 'student@ucn.cl', subject: 'Asunto', text: 'Cuerpo' };
@@ -77,6 +80,31 @@ describe('NotificationsService', () => {
           text: message.text,
           html: '<h1>Decisión</h1>',
         }),
+      }),
+    );
+  });
+
+  it('uses a stable idempotency key for explicit assistantship emails', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ id: 'email-load' }),
+    });
+    const key = 'assistantship-load/confirmation-id';
+    await expect(createService({}).send(message, key)).rejects.toBeInstanceOf(
+      NotificationRejectedError,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await createService({
+      RESEND_API_KEY: 'key',
+      NOTIFICATIONS_FROM: 'no-reply@example.test',
+    }).send({ ...message, replyTo: 'staff@example.test' }, key);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.resend.com/emails',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'Idempotency-Key': key }),
+        body: expect.stringContaining('"reply_to":"staff@example.test"'),
       }),
     );
   });

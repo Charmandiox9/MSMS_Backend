@@ -6,16 +6,24 @@ import { AssistantshipsService } from './assistantships.service';
 import { SemesterBudgetsModule } from '../semester-budgets/semester-budgets.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { AssistantshipApplicationsController } from './assistantship-applications.controller';
+import { AssistantshipApplicationReportService } from './assistantship-application-report.service';
 import { AssistantshipApplicationsService } from './assistantship-applications.service';
+import { AssistantshipLoadController } from './assistantship-load.controller';
+import { AssistantshipLoadService } from './assistantship-load.service';
 
 @Module({
   imports: [PrismaModule, SemesterBudgetsModule, NotificationsModule],
-  controllers: [AssistantshipApplicationsController],
+  controllers: [
+    AssistantshipApplicationsController,
+    AssistantshipLoadController,
+  ],
   providers: [
     AssistantshipsService,
     AssistantshipsGuard,
     AssistantshipsResolver,
     AssistantshipApplicationsService,
+    AssistantshipApplicationReportService,
+    AssistantshipLoadService,
   ],
 })
 export class AssistantshipsModule {}

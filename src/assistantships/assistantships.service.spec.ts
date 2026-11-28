@@ -42,10 +42,14 @@ const record = {
   weeklyHours: new Prisma.Decimal(4),
   tariffId: 'tariff',
   tariffRateClp: new Prisma.Decimal(10000),
+  tariffBasis: 'LEGACY_MONTHLY_WEEKLY_HOUR',
+  tariffReferenceMonthlyHours: null,
   tariff: {
     id: 'tariff',
     name: 'Base',
     monthlyRateClp: new Prisma.Decimal(10000),
+    basis: 'LEGACY_MONTHLY_WEEKLY_HOUR',
+    referenceMonthlyHours: null,
   },
   schedules: [],
   approval: { assistant },
@@ -247,6 +251,8 @@ describe('AssistantshipsService', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           tariffRateClp: previous.tariffRateClp,
+          tariffBasis: previous.tariffBasis,
+          tariffReferenceMonthlyHours: null,
         }),
       }),
     );
@@ -279,8 +285,66 @@ describe('AssistantshipsService', () => {
         semesterId: 'semester',
         name: 'Base',
         monthlyRateClp: new Prisma.Decimal(30000),
+        basis: 'LEGACY_MONTHLY_WEEKLY_HOUR',
+        referenceMonthlyHours: null,
       },
     });
+  });
+
+  it('persists a monthly amount with its reference hours and returns numeric fields', async () => {
+    prisma.academicSemester.findUnique.mockResolvedValue({ id: 'semester' });
+    prisma.assistantshipTariff.findFirst.mockResolvedValue(null);
+    prisma.assistantshipTariff.create.mockImplementation(({ data }) =>
+      Promise.resolve({ id: 'new-tariff', ...data }),
+    );
+    const tariff = {
+      semesterId: 'semester',
+      name: 'Mensual',
+      monthlyRateClp: 40000,
+      basis: 'SCHEDULED_MONTHLY_REFERENCE' as const,
+    };
+    await expect(service.saveTariff(tariff)).rejects.toThrow(
+      'Ingresa las horas mensuales de referencia',
+    );
+    await expect(
+      service.saveTariff({ ...tariff, referenceMonthlyHours: 8.5 }),
+    ).resolves.toEqual({
+      ...tariff,
+      id: 'new-tariff',
+      referenceMonthlyHours: 8.5,
+    });
+    expect(prisma.assistantshipTariff.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a scheduled tariff snapshot when the catalog basis changes', async () => {
+    const snapshot = {
+      ...record,
+      startsOn: new Date('2026-08-03'),
+      endsOn: new Date('2026-08-10'),
+      schedules: [{ weekday: 1, startsAtMinute: 490, endsAtMinute: 580 }],
+      tariffBasis: 'SCHEDULED_MONTHLY_REFERENCE',
+      tariffRateClp: new Prisma.Decimal(40000),
+      tariffReferenceMonthlyHours: new Prisma.Decimal(8),
+    };
+    transaction.assistantship.findUnique.mockResolvedValue(snapshot);
+    transaction.assistantship.update.mockResolvedValue(snapshot);
+
+    const result = await service.update('assistantship', {
+      ...validInput(),
+      startsOn: '2026-08-03',
+      endsOn: '2026-08-10',
+    });
+
+    expect(transaction.assistantship.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          tariffBasis: 'SCHEDULED_MONTHLY_REFERENCE',
+          tariffRateClp: snapshot.tariffRateClp,
+          tariffReferenceMonthlyHours: snapshot.tariffReferenceMonthlyHours,
+        }),
+      }),
+    );
+    expect(result.estimatedAmountClp).toBe(15000);
   });
 
   it('updates the NRC and replaces schedules, excluding its own record from conflicts', async () => {
@@ -513,12 +577,24 @@ describe('AssistantshipsService', () => {
   });
 
   it('links an approved application in the assistantship registration transaction', async () => {
-    const input = { ...validInput(), applicationId: 'application-1' };
+    const input = {
+      ...validInput(),
+      applicationId: 'application-1',
+      notifySchedule: true,
+    };
     transaction.assistantshipApplication.findUnique.mockResolvedValue({
       id: input.applicationId,
       status: 'APPROVED',
       studentId: input.studentId,
       assistantshipId: null,
+      semesterId: input.semesterId,
+      teachingAssignmentId: input.teachingAssignmentId,
+    });
+    transaction.assistantshipTariff.findFirst.mockResolvedValueOnce({
+      id: input.tariffId,
+      basis: 'SCHEDULED_HOURLY',
+      monthlyRateClp: new Prisma.Decimal(5000),
+      referenceMonthlyHours: null,
     });
     transaction.assistantshipApplication.updateMany.mockResolvedValue({
       count: 1,
@@ -534,6 +610,23 @@ describe('AssistantshipsService', () => {
       },
       data: { assistantshipId: record.id, studentId: input.studentId },
     });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects an assignment different from the one chosen for the application', async () => {
+    const input = { ...validInput(), applicationId: 'application-1' };
+    transaction.assistantshipApplication.findUnique.mockResolvedValueOnce({
+      id: input.applicationId,
+      status: 'APPROVED',
+      studentId: input.studentId,
+      assistantshipId: null,
+      semesterId: input.semesterId,
+      teachingAssignmentId: 'another-assignment',
+    });
+    await expect(service.register(input)).rejects.toMatchObject({
+      response: { code: 'APPLICATION_ASSIGNMENT' },
+    });
+    expect(transaction.assistantship.create).not.toHaveBeenCalled();
   });
 
   it('rejects a completed application before creating another assistantship', async () => {

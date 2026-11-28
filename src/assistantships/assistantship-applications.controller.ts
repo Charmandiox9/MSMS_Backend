@@ -5,6 +5,7 @@ import {
   Controller,
   DefaultValuePipe,
   Get,
+  Header,
   Headers,
   Param,
   ParseEnumPipe,
@@ -25,9 +26,12 @@ import {
 } from '../auth/decorators/current-user.decorator';
 import { AssistantshipsGuard } from './assistantships.guard';
 import {
+  AssistantshipApplicationAssignmentDto,
   AssistantshipApplicationDecisionDto,
+  AssistantshipApplicationReportQuery,
   AssistantshipApplicationSubmissionDto,
 } from './assistantship-applications.dto';
+import { AssistantshipApplicationReportService } from './assistantship-application-report.service';
 import { AssistantshipApplicationsService } from './assistantship-applications.service';
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -37,6 +41,7 @@ export class AssistantshipApplicationsController {
   constructor(
     private readonly service: AssistantshipApplicationsService,
     private readonly config: ConfigService,
+    private readonly reports: AssistantshipApplicationReportService,
   ) {}
 
   @Public()
@@ -59,6 +64,7 @@ export class AssistantshipApplicationsController {
 
   @UseGuards(AssistantshipsGuard)
   @Get()
+  @Header('Cache-Control', 'private, no-store')
   list(
     @Query(
       'status',
@@ -67,20 +73,41 @@ export class AssistantshipApplicationsController {
     )
     status: AssistantshipApplicationStatus,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('semesterId', new ParseUUIDPipe({ optional: true }))
+    semesterId?: string,
   ) {
     if (page < 1 || page > 10_000)
       throw new BadRequestException('Página inválida');
-    return this.service.list(status, page);
+    return this.service.list(status, page, semesterId);
+  }
+
+  @UseGuards(AssistantshipsGuard)
+  @Get('report')
+  @Header('Cache-Control', 'private, no-store')
+  report(@Query() query: AssistantshipApplicationReportQuery) {
+    return this.reports.report(query);
   }
 
   @UseGuards(AssistantshipsGuard)
   @Get(':id')
+  @Header('Cache-Control', 'private, no-store')
   detail(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.detail(id);
   }
 
   @UseGuards(AssistantshipsGuard)
+  @Patch(':id/assignment')
+  @Header('Cache-Control', 'private, no-store')
+  assign(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: AssistantshipApplicationAssignmentDto,
+  ) {
+    return this.service.assign(id, input.teachingAssignmentId);
+  }
+
+  @UseGuards(AssistantshipsGuard)
   @Patch(':id/decision')
+  @Header('Cache-Control', 'private, no-store')
   decide(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() input: AssistantshipApplicationDecisionDto,

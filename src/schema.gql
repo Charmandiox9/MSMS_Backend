@@ -35,9 +35,17 @@ type AssistantshipView {
   tariffId: ID
   tariffName: String
   tariffRateClp: Float
+  tariffBasis: AssistantshipTariffBasis!
+  tariffReferenceMonthlyHours: Float
   estimatedAmountClp: Float
   state: AssistantshipState!
   schedules: [AssistantshipScheduleView!]!
+}
+
+enum AssistantshipTariffBasis {
+  LEGACY_MONTHLY_WEEKLY_HOUR
+  SCHEDULED_HOURLY
+  SCHEDULED_MONTHLY_REFERENCE
 }
 
 enum AssistantshipState {
@@ -51,6 +59,8 @@ type AssistantshipTariffOption {
   semesterId: ID!
   name: String!
   monthlyRateClp: Float!
+  basis: AssistantshipTariffBasis!
+  referenceMonthlyHours: Float
 }
 
 type AssistantshipBudgetSummary {
@@ -620,6 +630,8 @@ input SaveAssistantshipTariffInput {
   semesterId: ID!
   name: String!
   monthlyRateClp: Float!
+  basis: AssistantshipTariffBasis
+  referenceMonthlyHours: Float
 }
 
 input RegisterAssistantshipInput {

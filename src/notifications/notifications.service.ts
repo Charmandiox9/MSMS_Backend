@@ -6,7 +6,10 @@ export interface NotificationMessage {
   subject: string;
   text: string;
   html?: string;
+  replyTo?: string;
 }
+
+export class NotificationRejectedError extends Error {}
 
 @Injectable()
 export class NotificationsService {
@@ -14,7 +17,10 @@ export class NotificationsService {
 
   constructor(private readonly configService: ConfigService) {}
 
-  async send(message: NotificationMessage): Promise<void> {
+  async send(
+    message: NotificationMessage,
+    idempotencyKey?: string,
+  ): Promise<void> {
     const apiKey = this.configService.get<string>('RESEND_API_KEY');
     const from = this.configService.get<string>('NOTIFICATIONS_FROM');
 
@@ -22,6 +28,8 @@ export class NotificationsService {
       this.logger.warn(
         'Notificación no enviada: configura RESEND_API_KEY y NOTIFICATIONS_FROM.',
       );
+      if (idempotencyKey)
+        throw new NotificationRejectedError('Correo no configurado');
       return;
     }
 
@@ -30,13 +38,16 @@ export class NotificationsService {
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
+      ...(idempotencyKey ? { signal: AbortSignal.timeout(20_000) } : {}),
       body: JSON.stringify({
         from,
         to: [message.to],
         subject: message.subject,
         text: message.text,
         ...(message.html ? { html: message.html } : {}),
+        ...(message.replyTo ? { reply_to: message.replyTo } : {}),
       }),
     });
 
@@ -49,7 +60,10 @@ export class NotificationsService {
       this.logger.error(
         `Notificación rechazada por Resend: status=${response.status}`,
       );
-      throw new Error(`No se pudo enviar la notificación (${response.status})`);
+      const error = `No se pudo enviar la notificación (${response.status})`;
+      if ([400, 401, 403, 422, 429].includes(response.status))
+        throw new NotificationRejectedError(error);
+      throw new Error(error);
     }
 
     this.logger.log(

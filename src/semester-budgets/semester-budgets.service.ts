@@ -8,6 +8,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UpdateSemesterBudgetDto } from './semester-budgets.dto';
 import { SemesterBudgetCategoryCode } from '@prisma/client';
 import { calculateHourlyPayment } from '../academic/hourly-payment-calculator';
+import {
+  estimateScheduledAssistantshipPayment,
+  legacyAssistantshipAmount,
+  usesScheduledAssistantshipTariff,
+} from '../assistantships/assistantship-payment-calculator';
 
 const inferredCategoryCode = (
   name: string,
@@ -45,24 +50,16 @@ const BUDGET_INCLUDE = {
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 
-function assistantshipAmount(
-  hourlyRate: Prisma.Decimal,
-  weeklyHours: Prisma.Decimal,
-  start: Date,
-  end: Date,
-) {
-  const days = Math.max(
-    0,
-    Math.floor((end.getTime() - start.getTime()) / MILLISECONDS_PER_DAY) + 1,
-  );
-  return hourlyRate.mul(weeklyHours).mul(days).div(30);
-}
-
 const assistantshipBudgetFields = {
   weeklyHours: true,
+  tariffBasis: true,
   tariffRateClp: true,
+  tariffReferenceMonthlyHours: true,
   startsOn: true,
   endsOn: true,
+  schedules: {
+    select: { weekday: true, startsAtMinute: true, endsAtMinute: true },
+  },
 } as const;
 
 const hourlyContractBudgetFields = {
@@ -254,19 +251,26 @@ export class SemesterBudgetsService {
       where: { semesterId },
       select: assistantshipBudgetFields,
     });
-    const unpricedCount = records.filter(
-      (record) => !record.weeklyHours || !record.tariffRateClp,
-    ).length;
+    let unpricedCount = 0;
     const occupied = records.reduce((sum, record) => {
-      if (!record.weeklyHours || !record.tariffRateClp) return sum;
-      return sum.add(
-        assistantshipAmount(
-          record.tariffRateClp,
-          record.weeklyHours,
-          record.startsOn,
-          record.endsOn ?? semester.endsOn,
-        ),
-      );
+      if (usesScheduledAssistantshipTariff(record.tariffBasis)) {
+        const payment = estimateScheduledAssistantshipPayment(
+          record,
+          semester.endsOn,
+        );
+        if (payment) return sum.add(payment.totalAmountClp);
+      } else if (record.weeklyHours && record.tariffRateClp) {
+        return sum.add(
+          legacyAssistantshipAmount(
+            record.tariffRateClp,
+            record.weeklyHours,
+            record.startsOn,
+            record.endsOn ?? semester.endsOn,
+          ),
+        );
+      }
+      unpricedCount++;
+      return sum;
     }, new Prisma.Decimal(0));
     const allocatedAmountClp = allocation?.amountClp ?? new Prisma.Decimal(0);
     const occupiedAmountClp = occupied.toDecimalPlaces(
@@ -367,12 +371,23 @@ export class SemesterBudgetsService {
     }
 
     let unpricedAssistantships = 0;
-    for (const {
-      weeklyHours,
-      tariffRateClp,
-      startsOn,
-      endsOn,
-    } of assistantships) {
+    for (const record of assistantships) {
+      if (usesScheduledAssistantshipTariff(record.tariffBasis)) {
+        const payment = estimateScheduledAssistantshipPayment(
+          record,
+          semester.endsOn,
+        );
+        if (payment) {
+          for (const month of payment.months) {
+            const amounts = monthAmounts(month.month);
+            amounts.assistants = amounts.assistants.add(month.amountClp);
+          }
+        } else {
+          unpricedAssistantships++;
+        }
+        continue;
+      }
+      const { weeklyHours, tariffRateClp, startsOn, endsOn } = record;
       if (!weeklyHours || !tariffRateClp) {
         unpricedAssistantships++;
         continue;
@@ -387,7 +402,12 @@ export class SemesterBudgetsService {
         );
         const amounts = monthAmounts(cursor.toISOString().slice(0, 7));
         amounts.assistants = amounts.assistants.add(
-          assistantshipAmount(tariffRateClp, weeklyHours, cursor, lastDay),
+          legacyAssistantshipAmount(
+            tariffRateClp,
+            weeklyHours,
+            cursor,
+            lastDay,
+          ),
         );
         cursor.setTime(nextMonth.getTime());
       }

@@ -27,6 +27,18 @@ Usa un formulario vacío y ejecuta `prepararFormularioVacio` para crear las preg
 4. Ejecuta `instalarTriggerPostulaciones` y autoriza el activador desde la cuenta propietaria o encargada. Envía una respuesta de prueba desde la vista de usuario y comprueba que aparece en la bandeja. El identificador de formulario y respuesta evita duplicados al reenviar.
 5. Para recuperar una respuesta individual, agrega su ID de Google Forms a la propiedad `MARSYS_RETRY_RESPONSE_ID` y ejecuta `reenviarPostulacionPorId`. Consulta los errores de activación desde **Ejecuciones** en Apps Script.
 
-La API busca una ficha por correo normalizado. Las respuestas sin coincidencia quedan disponibles para revisión y pueden vincularse cuando se registra la ayudantía. Aprobar conserva la postulación como registro pendiente de completar. En el registro formal se confirma la ficha y la asignación académica, y se cargan NRC, vigencia, tarifa, horas y horario según las reglas vigentes. La casilla de notificación se ofrece para ambas decisiones. El envío utiliza `RESEND_API_KEY` y `NOTIFICATIONS_FROM`, y el detalle muestra el resultado del intento.
+La API busca una ficha por correo normalizado. Las respuestas sin coincidencia quedan disponibles para revisión y pueden vincularse cuando se registra la ayudantía. La convocatoria se identifica por semestre. Si la integración proporciona un `teachingAssignmentId`, la API obtiene el semestre de esa asignación. La bandeja admite asociar manualmente las respuestas existentes que solo traen el nombre de la asignatura.
+
+Coordinación registra la decisión comunicada por el docente. Aprobar requiere vincular la postulación a la asignación exacta y deja un registro pendiente de completar. En el registro formal se confirma la ficha y se cargan NRC, vigencia, tarifa, horas y horario según las reglas vigentes. Registrar una decisión no envía correo. El informe de postulantes se filtra por semestre, NRC, asignación y un estado por consulta. Incluye nombre, carrera declarada y PPA.
 
 Consulta la documentación de Google sobre [activadores instalables](https://developers.google.com/apps-script/guides/triggers/installable) y [respuestas de formularios](https://developers.google.com/apps-script/reference/forms/form-response).
+
+## Selección y comunicación
+
+1. En **Ayudantías → Postulaciones de ayudantía**, vincula cada postulación con su asignación docente si llegó como texto.
+2. Abre **Nómina de postulantes pendientes**, elige semestre y NRC y confirma el docente cuando el NRC sea compartido. Comparte la tabla imprimible o el CSV con el docente por el canal institucional.
+3. Registra el resultado de la selección en la postulación. Consulta aprobadas y rechazadas por separado. La decisión no envía correos.
+4. Completa las ayudantías aprobadas con fechas, horario y una tarifa por horas programadas. Desde una postulación aprobada, abre **Revisar carga y correo**, verifica el desglose y pulsa **Confirmar carga**.
+5. Pulsa **Enviar correo** para enviar un solo resumen de las aprobadas del estudiante en el semestre. Un cambio en la carga antes del envío requiere otra confirmación. Si se perdió la respuesta del proveedor, verifica su estado en el correo institucional antes de tomar otra acción.
+
+El cálculo usa las sesiones programadas dentro de la vigencia de cada ayudantía. Las tarifas oficiales se cargan para el semestre. El envío utiliza `RESEND_API_KEY` y `NOTIFICATIONS_FROM`. Si se configura `ASSISTANTSHIP_LOAD_REPLY_TO`, el estudiante puede responder al correo para comunicar su conformidad.
