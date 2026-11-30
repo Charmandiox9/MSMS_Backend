@@ -1,17 +1,21 @@
 import { ConfigService } from '@nestjs/config';
 import {
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
+import { createCache } from 'cache-manager';
 import request from 'supertest';
 import { StorageService } from '../src/storage/storage.service';
+import { MAX_STORAGE_UPLOAD_BYTES } from '../src/storage/storage-transfer-token';
 import {
-  MAX_STORAGE_UPLOAD_BYTES,
-  signStorageTransfer,
-} from '../src/storage/storage-transfer-token';
-import { createTestApp, FORMS_SECRET, TestApp } from './support/test-app';
+  createTestApp,
+  FORMS_SECRET,
+  FORMS_UPLOAD_SECRET,
+  TestApp,
+} from './support/test-app';
 
 describe('private storage through backend (e2e)', () => {
   const secret = 'transfer-test-secret-at-least-thirty-two-characters';
@@ -26,7 +30,7 @@ describe('private storage through backend (e2e)', () => {
     S3_BUCKET_NAME: 'private-evidence',
     S3_ACCESS_KEY: 'test-app',
     S3_SECRET_KEY: 'test-secret',
-    JWT_SECRET: secret,
+    STORAGE_TRANSFER_SECRET: secret,
     PUBLIC_API_URL: 'https://marsys.example.test/api',
   };
   const localPath = (url: string) =>
@@ -35,13 +39,17 @@ describe('private storage through backend (e2e)', () => {
   async function uploadUrl() {
     const result = await http()
       .post('/api/storage/presigned-upload/forms')
-      .set('x-marsys-forms-secret', FORMS_SECRET)
-      .send({ fileName: 'private.pdf', contentType: 'application/pdf' })
+      .set('x-marsys-forms-secret', FORMS_UPLOAD_SECRET)
+      .send({
+        fileName: 'private.pdf',
+        contentType: 'application/pdf',
+        externalResponseId: 'response-1',
+      })
       .expect(201);
     return result.body as { key: string; uploadUrl: string };
   }
   beforeAll(async () => {
-    storage = new StorageService(new ConfigService(config));
+    storage = new StorageService(new ConfigService(config), createCache());
     send = jest
       .spyOn(S3Client.prototype, 'send')
       .mockImplementation((command: unknown) =>
@@ -78,13 +86,71 @@ describe('private storage through backend (e2e)', () => {
       Bucket: 'private-evidence',
       ContentType: 'application/pdf',
       Body: bytes,
+      IfNoneMatch: '*',
       ContentLength: bytes.length,
     });
+  });
+
+  it('registers only an uploaded evidence authorized for the same Forms response', async () => {
+    ctx.prisma.seedAssignment({
+      nrc: '40001',
+      activeSemester: true,
+      course: { name: 'Asignatura', code: 'TEST' },
+      teacher: {
+        id: 'teacher',
+        name: 'Docente',
+        email: 'docente@example.test',
+      },
+    });
+    const issued = await uploadUrl();
+    const submission = {
+      externalResponseId: 'response-1',
+      studentEmail: 'student@example.test',
+      absenceDate: '2026-09-23',
+      nrc: '40001',
+      evidenceKey: issued.key,
+    };
+    const register = (body = submission, secret = FORMS_SECRET) =>
+      http()
+        .post('/api/justifications/inbox')
+        .set('x-marsys-forms-secret', secret)
+        .send(body);
+
+    await register(submission, FORMS_UPLOAD_SECRET).expect(401);
+    await register({
+      ...submission,
+      externalResponseId: 'other-response',
+    }).expect(400);
+    await register().expect(400);
+    await http()
+      .put(localPath(issued.uploadUrl))
+      .set('Content-Type', 'application/pdf')
+      .send(bytes)
+      .expect(204);
+    send.mockImplementationOnce((command: unknown) => {
+      expect(command).toBeInstanceOf(HeadObjectCommand);
+      return Promise.resolve({
+        ContentLength: bytes.length,
+        ContentType: 'application/pdf',
+      });
+    });
+    await register().expect(201, { received: true, duplicate: false });
+    await register({
+      ...submission,
+      evidenceKey: 'uploads/different.pdf',
+    }).expect(201, { received: true, duplicate: true });
+    expect([...ctx.prisma.tables.inbox.values()]).toEqual([
+      expect.objectContaining({ evidenceKey: issued.key }),
+    ]);
   });
   it('keeps issuance protected by session roles or Forms secret', async () => {
     await http()
       .post('/api/storage/presigned-upload/forms')
-      .send({ fileName: 'a.pdf', contentType: 'application/pdf' })
+      .send({
+        fileName: 'a.pdf',
+        contentType: 'application/pdf',
+        externalResponseId: 'response-1',
+      })
       .expect(401);
     await http()
       .post('/api/storage/presigned-upload')
@@ -97,22 +163,15 @@ describe('private storage through backend (e2e)', () => {
       .send({ fileName: 'a.pdf', contentType: 'application/pdf' })
       .expect(201);
   });
-  it('rejects missing, tampered, expired and wrong-operation tokens before S3', async () => {
+  it('rejects missing, unissued and wrong-operation tokens before S3', async () => {
     const issued = await uploadUrl();
-    const expired = signStorageTransfer(
-      {
-        action: 'upload',
-        key: issued.key,
-        contentType: 'application/pdf',
-        expiresAt: Date.now() - 1,
-      },
-      secret,
-    );
+    const token = new URL(issued.uploadUrl).searchParams.get('token');
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const before = send.mock.calls.length;
     for (const path of [
       '/api/storage/files/upload',
       '/api/storage/files/upload?token=invalid',
-      `/api/storage/files/upload?token=${expired}`,
+      `/api/storage/files/upload?token=${'A'.repeat(43)}`,
     ])
       await http()
         .put(path)
@@ -123,6 +182,44 @@ describe('private storage through backend (e2e)', () => {
       .get(localPath(issued.uploadUrl).replace('/upload?', '/download?'))
       .expect(401);
     expect(send.mock.calls).toHaveLength(before);
+  });
+
+  it.each([
+    'titulation-attachments/private.pdf',
+    'uploads/../titulation-attachments/private.pdf',
+  ])('rejects out-of-scope evidence keys before S3 (%s)', async (key) => {
+    const before = send.mock.calls.length;
+    await expect(storage.createPresignedDownload(key)).rejects.toThrow(
+      'Archivo no encontrado',
+    );
+    expect(send.mock.calls).toHaveLength(before);
+  });
+
+  it('accepts a historical evidence key with the legacy bucket prefix', async () => {
+    const { downloadUrl } = await storage.createPresignedDownload(
+      '/private-evidence/uploads/historical.pdf',
+    );
+    await http().get(localPath(downloadUrl)).expect(200);
+    const call = send.mock.calls.findLast(
+      ([command]: [unknown]) => command instanceof GetObjectCommand,
+    );
+    expect(call?.[0].input.Key).toBe('private-evidence/uploads/historical.pdf');
+  });
+
+  it('rejects expired grants before S3', async () => {
+    const issued = await uploadUrl();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
+    const before = send.mock.calls.length;
+    try {
+      await http()
+        .put(localPath(issued.uploadUrl))
+        .set('Content-Type', 'application/pdf')
+        .send(bytes)
+        .expect(401);
+      expect(send.mock.calls).toHaveLength(before);
+    } finally {
+      clock.mockRestore();
+    }
   });
   it('rejects MIME mismatch, empty, oversized and active content uploads', async () => {
     const issued = await uploadUrl();
@@ -144,8 +241,12 @@ describe('private storage through backend (e2e)', () => {
       .expect(413);
     await http()
       .post('/api/storage/presigned-upload/forms')
-      .set('x-marsys-forms-secret', FORMS_SECRET)
-      .send({ fileName: 'script.html', contentType: 'text/html' })
+      .set('x-marsys-forms-secret', FORMS_UPLOAD_SECRET)
+      .send({
+        fileName: 'script.html',
+        contentType: 'text/html',
+        externalResponseId: 'response-1',
+      })
       .expect(400);
   });
   it('streams private downloads without redirecting and prevents caching or inline execution', async () => {
@@ -157,12 +258,36 @@ describe('private storage through backend (e2e)', () => {
     expect(result.headers.location).toBeUndefined();
     expect(result.headers['x-content-type-options']).toBe('nosniff');
   });
+
+  it('serves an authorized PDF preview inline without changing the download link', async () => {
+    const preview = await storage.createPresignedDownload(
+      'uploads/private.pdf',
+      'application/pdf',
+    );
+    const download = await storage.createPresignedDownload(
+      'uploads/private.pdf',
+    );
+
+    await http()
+      .get(localPath(preview.downloadUrl))
+      .expect(200)
+      .expect('Content-Type', /application\/pdf/)
+      .expect('Content-Disposition', 'inline; filename="evidence.pdf"')
+      .expect('Cache-Control', 'private, no-store')
+      .expect('Referrer-Policy', 'no-referrer')
+      .expect('X-Content-Type-Options', 'nosniff');
+    await http()
+      .get(localPath(download.downloadUrl))
+      .expect(200)
+      .expect('Content-Disposition', 'attachment; filename="evidence.pdf"');
+  });
   it('supports a public API below an existing reverse proxy prefix', async () => {
     const nested = new StorageService(
       new ConfigService({
         ...config,
         PUBLIC_API_URL: 'https://eic.example.test/marsys/api',
       }),
+      createCache(),
     );
     try {
       const url = await nested.createPresignedUpload(
@@ -172,6 +297,7 @@ describe('private storage through backend (e2e)', () => {
       expect(new URL(url.uploadUrl).pathname).toBe(
         '/marsys/api/storage/files/upload',
       );
+      expect(url.expiresIn).toBe(300);
     } finally {
       nested.onModuleDestroy();
     }

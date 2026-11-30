@@ -1,10 +1,9 @@
-// Se ejecuta antes de cargar AppModule: fija un entorno aislado para que los
-// tests E2E no dependan de .env.development ni se conecten a servicios reales.
-// ConfigModule no sobrescribe variables ya definidas, por eso se fijan todas
-// las que .env.development podría aportar.
+// Se ejecuta antes de cargar AppModule. Con NODE_ENV=test se omite
+// .env.development y las pruebas reciben sus propios valores.
 Object.assign(process.env, {
   NODE_ENV: 'test',
   JWT_SECRET: 'e2e-jwt-secret',
+  AUTH_SESSION_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
   PII_ACTIVE_KEY_ID: 'e2e',
   PII_ENCRYPTION_KEYS: JSON.stringify({
     e2e: Buffer.alloc(32, 1).toString('base64'),
@@ -12,6 +11,7 @@ Object.assign(process.env, {
   PII_BLIND_INDEX_KEY: Buffer.alloc(32, 2).toString('base64'),
   ALLOWED_DOMAINS: 'ucn.cl,alumnos.ucn.cl',
   CACHE_TYPE: 'memory',
+  GOOGLE_FORMS_UPLOAD_SECRET: 'e2e-forms-upload-secret',
   GOOGLE_FORMS_WEBHOOK_SECRET: 'e2e-forms-secret',
   GOOGLE_CLIENT_ID: 'e2e-client-id',
   GOOGLE_CLIENT_SECRET: 'e2e-client-secret',

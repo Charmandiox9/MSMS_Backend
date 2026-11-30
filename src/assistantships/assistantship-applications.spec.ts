@@ -1,14 +1,18 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PiiStorageCodec } from '../privacy/pii-storage-codec';
 import { testPiiCrypto } from '../privacy/pii-test-config';
 import { AssistantshipApplicationsController } from './assistantship-applications.controller';
+import { AssistantshipApplicationReportService } from './assistantship-application-report.service';
 import {
   AssistantshipApplicationDecisionDto,
   AssistantshipApplicationSubmissionDto,
@@ -30,27 +34,37 @@ const form = {
   submittedAt: '2026-11-19T12:00:00.000Z',
 };
 
+const assignment = {
+  id: 'a0123456-8e0a-4490-abc9-a19eb0d8edd1',
+  semesterId: 'f0123456-8e0a-4490-abc9-a19eb0d8edd1',
+  nrc: '10001',
+  course: { name: 'Asignatura vinculada' },
+  teacher: { id: 'teacher-1', name: 'Docente de prueba' },
+};
+
 describe('Postulaciones de ayudantía', () => {
   const app = {
     create: jest.fn(),
     findUnique: jest.fn(),
     findMany: jest.fn(),
     updateMany: jest.fn(),
-    update: jest.fn(),
   };
   const student = { findUnique: jest.fn() };
-  const send = jest.fn();
+  const teachingAssignment = { findUnique: jest.fn() };
   const config = new ConfigService({
     ASSISTANTSHIP_FORMS_WEBHOOK_SECRET: 'forms-secret-test',
-    RESEND_API_KEY: 'test',
-    NOTIFICATIONS_FROM: 'from@example.test',
   });
-  const service = new AssistantshipApplicationsService(
-    { assistantshipApplication: app, student } as unknown as PrismaService,
-    { send } as unknown as NotificationsService,
+  const prisma = {
+    assistantshipApplication: app,
+    student,
+    teachingAssignment,
+  } as unknown as PrismaService;
+  const service = new AssistantshipApplicationsService(prisma);
+  const controller = new AssistantshipApplicationsController(
+    service,
     config,
+    new AssistantshipApplicationReportService(prisma),
   );
-  const controller = new AssistantshipApplicationsController(service, config);
   const linked = {
     id: 'student-1',
     name: 'Registro académico',
@@ -63,10 +77,14 @@ describe('Postulaciones de ayudantía', () => {
     student.findUnique.mockResolvedValue(linked);
     app.findUnique.mockResolvedValue({
       id: 'app',
+      status: 'PENDING',
+      teachingAssignmentId: assignment.id,
+      teachingAssignment: assignment,
       studentEmail: 'alumna@example.test',
       student: null,
     });
     app.updateMany.mockResolvedValue({ count: 1 });
+    teachingAssignment.findUnique.mockResolvedValue(assignment);
   });
 
   it('protects the webhook and deduplicates retries with a normalized student link', async () => {
@@ -99,10 +117,32 @@ describe('Postulaciones de ayudantía', () => {
     ).resolves.toMatchObject({ duplicate: true });
   });
 
-  it('requires management permission for list, details and decisions', () => {
+  it('links incoming responses to the semester of the exact teaching assignment', async () => {
+    await service.receive({ ...form, teachingAssignmentId: assignment.id });
+    expect(app.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          semesterId: assignment.semesterId,
+          teachingAssignmentId: assignment.id,
+        }),
+      }),
+    );
+  });
+
+  it('rejects an unrecognized assignment without creating the application', async () => {
+    teachingAssignment.findUnique.mockResolvedValueOnce(null);
+    await expect(
+      service.receive({ ...form, teachingAssignmentId: assignment.id }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(app.create).not.toHaveBeenCalled();
+  });
+
+  it('requires management permission for reports, grouping and decisions', () => {
     for (const handler of [
       controller.list,
       controller.detail,
+      controller.report,
+      controller.assign,
       controller.decide,
     ])
       expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toContain(
@@ -168,55 +208,89 @@ describe('Postulaciones de ayudantía', () => {
     );
   });
 
-  it('approves an application as an unregistered draft and records a successful email', async () => {
+  it('records who communicated and recorded the selection without requesting an email', async () => {
     await expect(
       service.decide('app', 'reviewer', { status: 'APPROVED', notify: true }),
-    ).resolves.toMatchObject({ student: linked });
+    ).resolves.toMatchObject({
+      student: linked,
+      assignment: { id: assignment.id, nrc: assignment.nrc },
+    });
     expect(app.updateMany).toHaveBeenCalledWith({
-      where: { id: 'app', status: 'PENDING' },
+      where: {
+        id: 'app',
+        status: 'PENDING',
+        teachingAssignmentId: assignment.id,
+      },
       data: {
         status: 'APPROVED',
         reviewedById: 'reviewer',
         reviewedAt: expect.any(Date),
         reviewNote: null,
         studentId: linked.id,
-        notification: 'PENDING',
+        selectionTeacherId: assignment.teacher.id,
+        notification: 'NOT_REQUESTED',
       },
     });
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ to: 'alumna@example.test' }),
-    );
-    expect(app.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { notification: 'SENT' } }),
-    );
   });
 
-  it('does not send without consent and does not repeat a decision', async () => {
-    await service.decide('app', 'reviewer', {
-      status: 'REJECTED',
-      notify: false,
+  it('requires assignment before approval of a submission with only subject text', async () => {
+    app.findUnique.mockResolvedValueOnce({
+      id: 'app',
+      status: 'PENDING',
+      teachingAssignmentId: null,
+      teachingAssignment: null,
+      student: linked,
     });
-    expect(send).not.toHaveBeenCalled();
+    await expect(
+      service.decide('app', 'reviewer', { status: 'APPROVED' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(app.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not persist a decision superseded by a concurrent assignment or review', async () => {
     app.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(
-      service.decide('app', 'other', { status: 'APPROVED', notify: true }),
+      service.decide('app', 'other', { status: 'APPROVED' }),
     ).rejects.toThrow(ConflictException);
-    expect(send).not.toHaveBeenCalled();
   });
 
-  it('preserves a rejection when the requested email fails', async () => {
-    send.mockRejectedValueOnce(new Error('provider unavailable'));
+  it('records the teacher on rejection without requesting an email', async () => {
     await service.decide('app', 'reviewer', {
       status: 'REJECTED',
       notify: true,
     });
     expect(app.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ status: 'REJECTED' }),
+        data: expect.objectContaining({
+          status: 'REJECTED',
+          selectionTeacherId: assignment.teacher.id,
+          notification: 'NOT_REQUESTED',
+        }),
       }),
     );
-    expect(app.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { notification: 'FAILED' } }),
+  });
+
+  it('assigns historical applications only before selection or before a legacy approval is completed', async () => {
+    await expect(service.assign('app', assignment.id)).resolves.toMatchObject({
+      assignment: { id: assignment.id, semesterId: assignment.semesterId },
+    });
+    expect(app.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'app',
+        assistantshipId: null,
+        OR: [
+          { status: 'PENDING' },
+          { status: 'APPROVED', teachingAssignmentId: null },
+        ],
+      },
+      data: {
+        semesterId: assignment.semesterId,
+        teachingAssignmentId: assignment.id,
+      },
+    });
+    app.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(service.assign('app', assignment.id)).rejects.toBeInstanceOf(
+      ConflictException,
     );
   });
 });

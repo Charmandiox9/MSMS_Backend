@@ -9,6 +9,7 @@ import {
   registerEnumType,
 } from '@nestjs/graphql';
 import { Transform } from 'class-transformer';
+import { AssistantshipTariffBasis } from '@prisma/client';
 import {
   IsBoolean,
   IsArray,
@@ -36,6 +37,9 @@ export enum AssistantshipState {
   COMPLETED = 'COMPLETED',
 }
 registerEnumType(AssistantshipState, { name: 'AssistantshipState' });
+registerEnumType(AssistantshipTariffBasis, {
+  name: 'AssistantshipTariffBasis',
+});
 
 @InputType()
 export class AssistantshipFilters {
@@ -167,6 +171,19 @@ export class SaveAssistantshipTariffInput {
   @Min(0.01)
   @Max(1_000_000_000)
   monthlyRateClp!: number;
+
+  @Field(() => AssistantshipTariffBasis, { nullable: true })
+  @IsOptional()
+  @IsEnum(AssistantshipTariffBasis)
+  basis?: AssistantshipTariffBasis | null;
+
+  @Field(() => Float, { nullable: true })
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(744)
+  referenceMonthlyHours?: number | null;
 }
 
 @ObjectType()
@@ -205,6 +222,10 @@ export class AssistantshipView {
   @Field(() => ID, { nullable: true }) tariffId!: string | null;
   @Field(() => String, { nullable: true }) tariffName!: string | null;
   @Field(() => Float, { nullable: true }) tariffRateClp!: number | null;
+  @Field(() => AssistantshipTariffBasis)
+  tariffBasis!: AssistantshipTariffBasis;
+  @Field(() => Float, { nullable: true })
+  tariffReferenceMonthlyHours!: number | null;
   @Field(() => Float, { nullable: true }) estimatedAmountClp!: number | null;
   @Field(() => AssistantshipState) state!: AssistantshipState;
   @Field(() => [AssistantshipScheduleView])
@@ -217,6 +238,10 @@ export class AssistantshipTariffOption {
   @Field(() => ID) semesterId!: string;
   @Field() name!: string;
   @Field(() => Float) monthlyRateClp!: number;
+  @Field(() => AssistantshipTariffBasis)
+  basis!: AssistantshipTariffBasis;
+  @Field(() => Float, { nullable: true })
+  referenceMonthlyHours!: number | null;
 }
 
 @ObjectType()

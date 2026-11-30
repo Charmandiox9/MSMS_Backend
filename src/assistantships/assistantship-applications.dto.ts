@@ -1,12 +1,15 @@
 import { Transform } from 'class-transformer';
+import { AssistantshipApplicationStatus } from '@prisma/client';
 import {
   IsBoolean,
   IsDateString,
   IsEmail,
+  IsEnum,
   IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
 } from 'class-validator';
@@ -15,6 +18,8 @@ const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
 export class AssistantshipApplicationSubmissionDto {
+  @IsOptional() @IsUUID() teachingAssignmentId?: string;
+
   @Transform(trim)
   @IsString()
   @IsNotEmpty()
@@ -44,10 +49,26 @@ export class AssistantshipApplicationSubmissionDto {
 
 export class AssistantshipApplicationDecisionDto {
   @IsIn(['APPROVED', 'REJECTED']) status!: 'APPROVED' | 'REJECTED';
-  @IsBoolean() notify!: boolean;
+  @IsOptional() @IsBoolean() notify?: boolean;
   @IsOptional()
   @Transform(trim)
   @IsString()
   @MaxLength(1000)
   reviewNote?: string;
+}
+
+export class AssistantshipApplicationAssignmentDto {
+  @IsUUID() teachingAssignmentId!: string;
+}
+
+export class AssistantshipApplicationReportQuery {
+  @IsUUID() semesterId!: string;
+
+  @Transform(trim) @IsString() @IsNotEmpty() @MaxLength(40) nrc!: string;
+
+  @IsOptional() @IsUUID() assignmentId?: string;
+
+  @IsOptional()
+  @IsEnum(AssistantshipApplicationStatus)
+  status?: AssistantshipApplicationStatus;
 }

@@ -15,13 +15,19 @@ import { SemesterBudgetsService } from './semester-budgets.service';
 import { UpdateSemesterBudgetDto } from './semester-budgets.dto';
 
 @Controller('academic/semesters/:semesterId/budget')
-@Roles('ACADEMIC_SECRETARY')
+@Roles('ACADEMIC_SECRETARY', 'ACADEMIC_PROCESS_ANALYST')
 export class SemesterBudgetSettingsController {
   constructor(private readonly budgets: SemesterBudgetsService) {}
 
   @Get()
   get(@Param('semesterId', ParseUUIDPipe) semesterId: string) {
     return this.budgets.get(semesterId);
+  }
+
+  @Get('hourly-teachers')
+  @Roles('ACADEMIC_SECRETARY', 'ACADEMIC_PROCESS_ANALYST')
+  hourlyTeachers(@Param('semesterId', ParseUUIDPipe) semesterId: string) {
+    return this.budgets.hourlyTeachersSummary(semesterId);
   }
 
   @Put()

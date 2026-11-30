@@ -5,6 +5,172 @@ generator client {
   provider = "prisma-client-js"
 }
 
+enum EditorialKind {
+  NEWS
+  GUIDE
+}
+
+enum EditorialStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum EditorialTopic {
+  PLATFORM
+  JUSTIFICATIONS
+  DEPARTMENTS_CAREERS
+  SUBJECTS
+  TEACHERS
+  STUDENTS
+  PROJECTS
+  RESEARCH
+  ASSISTANTSHIPS
+  TITULATION
+  REPORTS_CHARTS
+  ADMINISTRATION
+}
+
+enum EditorialDestination {
+  DASHBOARD
+  JUSTIFICATIONS
+  CAREERS
+  SUBJECTS
+  TEACHERS
+  STUDENTS
+  PROJECTS
+  RESEARCH
+  RESEARCH_OUTPUTS
+  ASSISTANTSHIPS
+  TITULATION
+  REPORTS
+  CHARTS
+  SETTINGS
+}
+
+enum EditorialFileKind {
+  PDF
+  VIDEO
+  CAPTIONS
+}
+
+enum EditorialLanguage {
+  ES
+  EN
+}
+
+enum EditorialFileStatus {
+  PENDING
+  UPLOADING
+  READY
+  DELETING
+}
+
+enum EditorialAction {
+  CREATED
+  SAVED
+  PUBLISHED
+  ARCHIVED
+  FEATURED
+  UNFEATURED
+}
+
+model EditorialEntry {
+  id               String              @id @default(uuid())
+  kind             EditorialKind
+  status           EditorialStatus     @default(DRAFT)
+  version          Int                 @default(1)
+  createdById      String
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  firstPublishedAt DateTime?
+  publishedAt      DateTime?
+  featured         Boolean             @default(false)
+  featuredAt       DateTime?
+  draftId          String?             @unique
+  publishedId      String?             @unique
+  draft            EditorialRevision?  @relation("EditorialDraft", fields: [draftId], references: [id], onDelete: SetNull)
+  published        EditorialRevision?  @relation("EditorialPublished", fields: [publishedId], references: [id], onDelete: SetNull)
+  revisions        EditorialRevision[] @relation("EditorialHistory")
+  linkedBy         EditorialRevision[] @relation("EditorialGuide")
+  files            EditorialFile[]
+  events           EditorialEvent[]
+
+  @@index([status, firstPublishedAt, id])
+  @@index([kind, status, firstPublishedAt, id])
+}
+
+model EditorialRevision {
+  id          String                @id @default(uuid())
+  entryId     String
+  entry       EditorialEntry        @relation("EditorialHistory", fields: [entryId], references: [id], onDelete: Cascade)
+  number      Int
+  authorId    String
+  topic       EditorialTopic?
+  titleEs     String                @default("")
+  summaryEs   String                @default("")
+  bodyEs      String                @default("")
+  titleEn     String?
+  summaryEn   String?
+  bodyEn      String?
+  destination EditorialDestination?
+  guideId     String?
+  guide       EditorialEntry?       @relation("EditorialGuide", fields: [guideId], references: [id], onDelete: Restrict)
+  files       EditorialFile[]
+  audienceRoles EditorialRevisionRole[]
+  draftOf     EditorialEntry?       @relation("EditorialDraft")
+  publishedOf EditorialEntry?       @relation("EditorialPublished")
+
+  @@unique([entryId, number])
+  @@index([guideId])
+}
+
+model EditorialRevisionRole {
+  revisionId String
+  roleId     String
+  revision   EditorialRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  role       Role              @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@id([revisionId, roleId])
+  @@index([roleId, revisionId])
+}
+
+model EditorialFile {
+  id        String              @id @default(uuid())
+  entryId   String
+  entry     EditorialEntry      @relation(fields: [entryId], references: [id], onDelete: Restrict)
+  authorId  String
+  key       String              @unique
+  kind      EditorialFileKind
+  language  EditorialLanguage
+  fileName  String
+  status    EditorialFileStatus @default(PENDING)
+  size      Int?
+  duration  Float?
+  videoId   String?
+  video     EditorialFile?      @relation("EditorialCaptions", fields: [videoId], references: [id], onDelete: Restrict)
+  captions  EditorialFile[]     @relation("EditorialCaptions")
+  revisions EditorialRevision[]
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+
+  @@index([entryId])
+  @@index([videoId])
+  @@index([updatedAt])
+}
+
+model EditorialEvent {
+  id        String          @id @default(uuid())
+  entryId   String
+  entry     EditorialEntry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  actorId   String
+  action    EditorialAction
+  version   Int
+  createdAt DateTime        @default(now())
+
+  @@index([entryId, createdAt])
+}
+
 datasource db {
   provider = "postgresql"
 }
@@ -35,11 +201,34 @@ model User {
   updatedTitulations           TitulationProcess[]          @relation("TitulationUpdatedBy")
   createdTitulationAttachments TitulationAttachment[]       @relation("TitulationAttachmentCreatedBy")
   reviewedAssistantshipApplications AssistantshipApplication[]
+  confirmedAssistantshipLoads  AssistantshipLoadConfirmation[]
 
   isActive Boolean @default(true)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+enum SystemAuditAction {
+  PRELOAD_CREATED
+  PRELOAD_CANCELLED
+  ROLE_ASSIGNED
+  ROLE_REVOKED
+  ACCOUNT_ACTIVATED
+  ACCOUNT_DEACTIVATED
+  ACCOUNT_DELETED
+}
+
+model SystemAuditEvent {
+  id        String            @id @default(uuid())
+  action    SystemAuditAction
+  actorId   String
+  targetId  String
+  roleCodes String[]          @default([])
+  createdAt DateTime          @default(now())
+
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([action, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 enum AcademicImportType {
@@ -218,6 +407,8 @@ model AcademicSemester {
   hourlyPayRates       HourlyPayRate[]
   assistantships       Assistantship[]
   assistantshipTariffs AssistantshipTariff[]
+  assistantshipApplications AssistantshipApplication[]
+  assistantshipLoadConfirmations AssistantshipLoadConfirmation[]
   budget               SemesterBudget?
   createdAt            DateTime               @default(now())
   updatedAt            DateTime               @updatedAt
@@ -301,6 +492,7 @@ model Teacher {
   joinedOn               DateTime?              @db.Date
   leftOn                 DateTime?              @db.Date
   assignments            TeachingAssignment[]
+  selectedAssistantshipApplications AssistantshipApplication[]
   createdAt              DateTime               @default(now())
   updatedAt              DateTime               @updatedAt
 }
@@ -352,6 +544,7 @@ model Student {
   outputAuthorships         ResearchOutputAuthor[]
   teachingAssistant         TeachingAssistant?
   assistantshipApplications AssistantshipApplication[]
+  assistantshipLoadConfirmations AssistantshipLoadConfirmation[]
   titulationProcesses       TitulationProcess[]
   createdAt                 DateTime               @default(now())
   updatedAt                 DateTime               @updatedAt
@@ -542,6 +735,7 @@ model TeachingAssignment {
   course          Course                   @relation(fields: [courseId], references: [id], onDelete: Cascade)
   createdAt       DateTime                 @default(now())
   assistantships  Assistantship[]
+  assistantshipApplications AssistantshipApplication[]
   hourlyContracts HourlyTeachingContract[]
 
   // Composite reference ensures an assistantship uses this assignment's course.
@@ -607,6 +801,8 @@ model Assistantship {
   weeklyHours          Decimal?                @db.Decimal(5, 2)
   tariffId             String?
   tariffRateClp        Decimal?                @db.Decimal(12, 2)
+  tariffBasis          AssistantshipTariffBasis @default(LEGACY_MONTHLY_WEEKLY_HOUR)
+  tariffReferenceMonthlyHours Decimal?         @db.Decimal(8, 2)
   tariff               AssistantshipTariff?    @relation(fields: [tariffId, semesterId], references: [id, semesterId], onDelete: Restrict)
   teachingAssignment   TeachingAssignment?     @relation(fields: [teachingAssignmentId, courseId], references: [id, courseId], onDelete: Restrict)
   semester             AcademicSemester        @relation(fields: [semesterId], references: [id], onDelete: Restrict)
@@ -637,6 +833,33 @@ enum AssistantshipApplicationNotification {
   FAILED
 }
 
+enum AssistantshipLoadEmailState {
+  READY
+  SENDING
+  SENT
+  FAILED
+  UNKNOWN
+}
+
+model AssistantshipLoadConfirmation {
+  id            String                    @id @default(uuid())
+  studentId     String
+  semesterId    String
+  confirmedById String
+  confirmedAt   DateTime                  @default(now())
+  snapshot      Json
+  sendState     AssistantshipLoadEmailState @default(READY)
+  sendAttemptAt DateTime?
+  sentAt        DateTime?
+  student       Student                   @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  semester      AcademicSemester          @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+  confirmedBy   User                      @relation(fields: [confirmedById], references: [id], onDelete: Restrict)
+
+  @@unique([studentId, semesterId])
+  @@index([semesterId])
+  @@index([confirmedById])
+}
+
 /// An approved application is the draft until a complete assistantship is registered.
 model AssistantshipApplication {
   id                     String                             @id @default(uuid())
@@ -653,11 +876,17 @@ model AssistantshipApplication {
   motivation             String
   ppa                    String
   submittedAt            DateTime
+  semesterId             String?
+  semester               AcademicSemester?                  @relation(fields: [semesterId], references: [id], onDelete: Restrict)
+  teachingAssignmentId   String?
+  teachingAssignment     TeachingAssignment?                @relation(fields: [teachingAssignmentId, semesterId], references: [id, semesterId], onDelete: Restrict)
   status                 AssistantshipApplicationStatus    @default(PENDING)
   reviewNote             String?
   reviewedAt             DateTime?
   reviewedById           String?
   reviewedBy             User?                              @relation(fields: [reviewedById], references: [id], onDelete: Restrict)
+  selectionTeacherId     String?
+  selectionTeacher       Teacher?                            @relation(fields: [selectionTeacherId], references: [id], onDelete: Restrict)
   notification           AssistantshipApplicationNotification @default(NOT_REQUESTED)
   studentId              String?
   student                Student?                           @relation(fields: [studentId], references: [id], onDelete: SetNull)
@@ -667,14 +896,24 @@ model AssistantshipApplication {
 
   @@index([status, submittedAt, id])
   @@index([studentId])
+  @@index([semesterId, status, submittedAt, id])
+  @@index([teachingAssignmentId, status, submittedAt, id], map: "AssistantshipApplication_teachingAssignmentId_status_submit_idx")
+  @@index([selectionTeacherId])
 }
 
-/// Monthly CLP rate per weekly assistantship hour.
+enum AssistantshipTariffBasis {
+  LEGACY_MONTHLY_WEEKLY_HOUR
+  SCHEDULED_HOURLY
+  SCHEDULED_MONTHLY_REFERENCE
+}
+
 model AssistantshipTariff {
   id             String           @id @default(uuid())
   semesterId     String
   name           String           @db.VarChar(80)
   monthlyRateClp Decimal          @db.Decimal(12, 2)
+  basis          AssistantshipTariffBasis @default(LEGACY_MONTHLY_WEEKLY_HOUR)
+  referenceMonthlyHours Decimal? @db.Decimal(8, 2)
   semester       AcademicSemester @relation(fields: [semesterId], references: [id], onDelete: Cascade)
   assistantships Assistantship[]
   createdAt      DateTime         @default(now())
@@ -819,6 +1058,7 @@ model Role {
   preloads              PreloadedUserRole[]
   permissions           RolePermission[]
   budgetAlertThresholds SemesterBudgetThresholdRole[]
+  editorialAudiences    EditorialRevisionRole[]
   createdAt             DateTime                      @default(now())
   updatedAt             DateTime                      @updatedAt
 }

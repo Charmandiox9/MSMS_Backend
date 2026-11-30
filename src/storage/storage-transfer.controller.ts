@@ -11,17 +11,20 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { extname } from 'node:path';
 import { Readable } from 'node:stream';
 import { Public } from '../auth/decorators/public.decorator';
 import { StorageService } from './storage.service';
 import { MAX_STORAGE_UPLOAD_BYTES } from './storage-transfer-token';
+import {
+  evidenceDisposition,
+  isEvidencePreviewType,
+} from './evidence-response';
 
 @Controller('storage/files')
 export class StorageTransferController {
   constructor(private readonly storage: StorageService) {}
 
-  // Public means no session is required: the short-lived, signed capability
+  // Public means no session is required: the short-lived, server-issued grant
   // authorizes exactly one key and operation, including the Forms integration.
   @Public()
   @Put('upload')
@@ -31,7 +34,7 @@ export class StorageTransferController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
-    const claims = this.storage.verifyTransfer(token, 'upload');
+    const claims = await this.storage.verifyTransfer(token, 'upload');
     const contentType = request
       .get('content-type')
       ?.split(';')[0]
@@ -66,12 +69,23 @@ export class StorageTransferController {
         chunks.push(chunk);
       }
       if (!size) throw new BadRequestException('El archivo está vacío');
-      await this.storage.uploadFile(
-        claims.key,
-        contentType,
-        Buffer.concat(chunks, size),
-        abort.signal,
-      );
+      const body = Buffer.concat(chunks, size);
+      if (claims.createOnly) {
+        await this.storage.uploadFile(
+          claims.key,
+          contentType,
+          body,
+          abort.signal,
+          true,
+        );
+      } else {
+        await this.storage.uploadFile(
+          claims.key,
+          contentType,
+          body,
+          abort.signal,
+        );
+      }
       response.setHeader('Cache-Control', 'private, no-store');
     } finally {
       response.off('close', onClose);
@@ -84,7 +98,10 @@ export class StorageTransferController {
     @Query('token') token: string | undefined,
     @Res({ passthrough: true }) response: Response,
   ): Promise<StreamableFile> {
-    const claims = this.storage.verifyTransfer(token, 'download');
+    const claims = await this.storage.verifyTransfer(token, 'download');
+    const previewType = isEvidencePreviewType(claims.contentType)
+      ? claims.contentType
+      : undefined;
     const abort = new AbortController();
     let stream: Readable | undefined;
     const onClose = () => {
@@ -103,14 +120,13 @@ export class StorageTransferController {
       response.setHeader('X-Content-Type-Options', 'nosniff');
       response.setHeader(
         'Content-Security-Policy',
-        "sandbox; default-src 'none'",
+        previewType
+          ? "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+          : "sandbox; default-src 'none'",
       );
-      const extension = extname(claims.key)
-        .replace(/[^a-zA-Z0-9.]/g, '')
-        .slice(0, 16);
       return new StreamableFile(file.body, {
-        type: 'application/octet-stream',
-        disposition: `attachment; filename="evidence${extension}"`,
+        type: previewType ?? 'application/octet-stream',
+        disposition: evidenceDisposition(claims.key, previewType),
         length: file.length,
       })
         .setErrorHandler(() => {

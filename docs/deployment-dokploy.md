@@ -44,6 +44,8 @@ Preparar **claves nuevas de este entorno**, independientes de JWT y entre sí. `
 
 Conservar por separado y cifrados `PII_ACTIVE_KEY_ID`, todo el anillo `PII_ENCRYPTION_KEYS` y `PII_BLIND_INDEX_KEY`. Respaldar también configuración y credenciales de recuperación. Aunque la base comience vacía, las claves pasan a ser imprescindibles al crear el primer registro. No regenerarlas al redeploy.
 
+Para Justificaciones, configura `GOOGLE_FORMS_UPLOAD_SECRET` y `GOOGLE_FORMS_WEBHOOK_SECRET` y sincroniza sus propiedades de Apps Script. En el proxy público limita las solicitudes por IP de origen y ruta a **2 por segundo** con una ráfaga de **10** y respuesta **429**, como en [la configuración Nginx del repositorio](../nginx/conf.d/default.conf). Aplica la regla a las tres rutas de webhook y al PUT de evidencias. Usa las rutas públicas con su prefijo real y configura la IP real únicamente desde proxies de confianza. Mantén el acceso directo a la API restringido para que las solicitudes externas pasen por ese proxy.
+
 ## 4. Almacenamiento privado
 
 El backend admite `STORAGE_PROVIDER=r2`, `s3` o `minio`. `none` permite desarrollo sin storage, pero readiness no estará disponible. El modo predeterminado `STORAGE_TRANSFER_MODE=backend` mantiene MinIO interno: el backend emite URLs temporales bajo su propia dirección pública y transfiere los archivos. No hace falta dominio público S3 ni CORS de MinIO para este modo.
@@ -55,17 +57,20 @@ Para S3/MinIO:
 | `S3_ENDPOINT` | Endpoint interno para HeadBucket/HeadObject y operaciones del servidor |
 | `PUBLIC_API_URL` | Base pública del backend, incluyendo `/api` y el prefijo del proxy si existe. Por defecto `FRONTEND_URL` + `/api` |
 | `STORAGE_TRANSFER_MODE` | `backend` predeterminado; `direct` conserva el flujo S3 anterior |
+| `STORAGE_TRANSFER_SECRET` | Obligatoria en modo `backend` con almacenamiento activo. Generar 32 bytes aleatorios independientes de `JWT_SECRET` (por ejemplo, `openssl rand -hex 32`) e inyectar el mismo valor en todas las réplicas desde el gestor de secretos |
 | `S3_PUBLIC_ENDPOINT` | Solo modo `direct`: endpoint S3 público para firmar URLs |
 | `S3_REGION` | Región esperada por el proveedor; por defecto `us-east-1` |
 | `S3_BUCKET_NAME` | Bucket privado |
 | `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Credencial de aplicación, diferente de la administrativa |
-| `S3_PRESIGNED_URL_EXPIRES_IN` | 1–3600 segundos; valor predeterminado 900 |
+| `S3_PRESIGNED_URL_EXPIRES_IN` | En modo `backend`, máximo efectivo de 300 segundos. En modo `direct`, 1–3600 segundos con valor predeterminado de 900 |
 
 1. Elegir una distribución/servicio mantenido, fijar imagen/digest, revisar licencia y procedimiento de actualización. **MinIO Community está archivado y declara que ya no se mantiene**; la imagen histórica seleccionada explícitamente en el generador local es solo para pruebas de compatibilidad. [Repositorio oficial](https://github.com/minio/minio).
 2. Si se autoaloja, crear recurso Compose separado con volumen persistente y configuración de la edición mantenida elegida. Seguir sus instrucciones de instalación, credenciales y licenciamiento; no asumir que el ejemplo Community sirve para AIStor.
 3. En modo `backend`, mantener API S3 (9000) y consola (9001) internas; administrar por SSH/VPN. El servicio backend debe alcanzar el hostname interno de MinIO en la misma red Docker. Solo el modo `direct` requiere endpoint S3 público HTTPS.
 4. Crear bucket privado y cuenta con lectura/escritura de objetos, listado y consulta de bucket necesarios. No usar las credenciales root en la Application.
 5. En modo `backend`, las cargas y descargas usan URLs del backend y no requieren CORS de MinIO. Mantener el CORS habitual del backend para el origen de MARSYS. Solo en modo `direct` configurar CORS del bucket para el frontend.
+
+Al publicar el cambio, todas las réplicas deben compartir Redis y el mismo secreto de transferencia. Retirar las réplicas antiguas antes de habilitar las rutas públicas. Los enlaces anteriores al despliegue caducan de inmediato y deben solicitarse otra vez. Antes de publicar, verificar que las evidencias históricas estén bajo `uploads/` o el prefijo legado `<bucket>/uploads/`, y que el proxy omita el query string de estas rutas en sus logs.
 6. En modo `backend`, configurar `PUBLIC_API_URL` con la base pública real (por ejemplo `https://HOST/marsys/api`). Las capacidades firmadas autorizan solo una clave, operación y tipo MIME, y caducan en 1–3600 s (900 s predeterminado). No registrar query strings ni cachear estas rutas en ningún proxy. En modo `direct`, mantener host y ruta de `S3_PUBLIC_ENDPOINT` al usar SigV4.
 7. Probar carga y descarga mediante backend, expiración, rechazo de tokens alterados y acceso S3 anónimo. El límite de carga es 10 MiB (PDF/JPEG/PNG); configurar ese límite y timeout suficiente en el proxy de entrada y Traefik. Las descargas se transmiten como attachment por streaming; las cargas usan memoria acotada por petición. Configurar respaldo externo y cifrado en reposo. Un volumen local no es un backup.
 
@@ -130,7 +135,7 @@ La prueba crea una base y red aisladas, aplica desde cero, repite el arranque, s
 ## 6. Backend y primer administrador
 
 1. Crear Application backend desde su repo con Dockerfile/contexto raíz. Para la automatización de una sola réplica usar destino `dokploy` (sección 5.1); para migraciones separadas usar `runtime`, o seleccionar la imagen de release del registry.
-2. Cargar variables privadas de `.env.example`: `NODE_ENV=production`, `PORT=3001`, URLs PostgreSQL/Redis, claves PII, `JWT_SECRET`, OAuth, whitelist, secreto Forms, storage y correo.
+2. Cargar variables privadas de `.env.example`: `NODE_ENV=production`, `PORT=3001`, URLs PostgreSQL/Redis, claves PII, `JWT_SECRET`, `AUTH_SESSION_ENCRYPTION_KEY`, OAuth, whitelist, secretos Forms, storage y correo.
 3. Establecer `FRONTEND_URL=https://DOMINIO_APP` sin barra final y `GOOGLE_CALLBACK_URL=https://DOMINIO_APP/api/auth/google/callback`. Configurar exactamente ese callback en Google Cloud.
 4. Al menos una de `ALLOWED_DOMAINS`/`ALLOWED_EMAILS` debe contener valores reales autorizados. El OAuth no promueve automáticamente al primer visitante.
 5. `NO_ACCESS_ROUTE=/no-access`. Configurar `ACADEMIC_TIME_ZONE=America/Santiago` y los datos reales de Resend para notificaciones.
@@ -147,6 +152,10 @@ El comando lee `BOOTSTRAP_ADMIN_EMAIL`, valida el correo contra la whitelist y c
 En Compose, `api` espera a que `migrate` termine antes de ejecutar este paso; funciona también con varias réplicas. En Dokploy con Applications independientes, ejecutar primero la tarea de migraciones y luego desplegar el backend conservando el entrypoint del Dockerfile. No configurar una orden de arranque que evite el entrypoint. Sin `BOOTSTRAP_ADMIN_EMAIL`, el bootstrap automático no ejecuta ninguna operación. Después de asignar un rol a una cuenta que ya tenía sesión, cerrar sesión y volver a entrar con Google para renovar sus permisos.
 
 Para ejecutarlo antes de publicar la Application también se puede usar un contenedor runner de mantenimiento con su red y variables reales. Nunca ejecutar este comando en el host confiando accidentalmente en el `.env` de Neon/desarrollo.
+
+Genera `AUTH_SESSION_ENCRYPTION_KEY` con `openssl rand -base64 32` e inyecta el mismo valor en todas las réplicas desde el gestor de secretos. La clave cifra las sesiones y los perfiles de autorización en Redis y debe ser independiente de `JWT_SECRET` y las claves PII. Al desplegar este cambio por primera vez o rotar la clave, coordina el reinicio de todas las réplicas. La sesión anterior queda inválida y cada persona tendrá que iniciar sesión de nuevo. Las entradas antiguas expiran por su TTL. El desarrollo con caché en memoria puede omitir la variable y usa una clave temporal del proceso.
+
+El inicio de sesión de Google guarda una autorización de cinco minutos en Redis y una cookie temporal vinculada al host del callback público. Comprueba el flujo desde la URL pública y, con varias réplicas, verifica que el inicio y el retorno funcionen aunque lleguen a instancias distintas. Si el intento expira, vuelve a iniciar el flujo desde MARSYS.
 
 ## 7. Frontend y dominios Dokploy
 
