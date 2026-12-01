@@ -8,7 +8,7 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
+import { AssistantshipTariffBasis, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { academicScheduleBlocks } from '../academic/schedule-blocks';
 import {
@@ -20,6 +20,11 @@ import {
 } from './assistantships.dto';
 import { SemesterBudgetsService } from '../semester-budgets/semester-budgets.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  estimateScheduledAssistantshipPayment,
+  legacyAssistantshipAmount,
+  usesScheduledAssistantshipTariff,
+} from './assistantship-payment-calculator';
 const include = {
   approval: {
     include: {
@@ -48,6 +53,48 @@ const isoDate = (date: Date) => date.toISOString().slice(0, 10);
 const invalid = (code: string, message: string): never => {
   throw new BadRequestException({ code, message });
 };
+
+function tariffTerms(
+  input: SaveAssistantshipTariffInput,
+  current?: {
+    basis: AssistantshipTariffBasis;
+    referenceMonthlyHours: Prisma.Decimal | null;
+  },
+) {
+  const basis =
+    input.basis ??
+    current?.basis ??
+    AssistantshipTariffBasis.LEGACY_MONTHLY_WEEKLY_HOUR;
+  const hours =
+    input.referenceMonthlyHours === undefined && current?.basis === basis
+      ? current.referenceMonthlyHours?.toNumber()
+      : input.referenceMonthlyHours;
+  if (basis === AssistantshipTariffBasis.SCHEDULED_MONTHLY_REFERENCE) {
+    if (hours == null || !Number.isFinite(hours) || hours < 0.01 || hours > 744)
+      throw new BadRequestException(
+        'Ingresa las horas mensuales de referencia',
+      );
+    return { basis, referenceMonthlyHours: new Prisma.Decimal(hours) };
+  }
+  if (hours != null)
+    throw new BadRequestException(
+      'La carga mensual de referencia solo corresponde a la tarifa mensual',
+    );
+  return { basis, referenceMonthlyHours: null };
+}
+
+function viewTariff<
+  T extends {
+    monthlyRateClp: Prisma.Decimal;
+    referenceMonthlyHours: Prisma.Decimal | null;
+  },
+>(tariff: T) {
+  return {
+    ...tariff,
+    monthlyRateClp: tariff.monthlyRateClp.toNumber(),
+    referenceMonthlyHours: tariff.referenceMonthlyHours?.toNumber() ?? null,
+  };
+}
 @Injectable()
 export class AssistantshipsService {
   private readonly logger = new Logger(AssistantshipsService.name);
@@ -77,6 +124,24 @@ export class AssistantshipsService {
       teachingAssignment: assignment,
       approval: { assistant },
     } = record;
+    const estimatedPayment = usesScheduledAssistantshipTariff(
+      record.tariffBasis,
+    )
+      ? estimateScheduledAssistantshipPayment(record, record.semester.endsOn)
+      : null;
+    const legacyAmount =
+      !usesScheduledAssistantshipTariff(record.tariffBasis) &&
+      record.weeklyHours &&
+      record.tariffRateClp
+        ? legacyAssistantshipAmount(
+            record.tariffRateClp,
+            record.weeklyHours,
+            record.startsOn,
+            record.endsOn ?? record.semester.endsOn,
+          )
+            .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
+            .toNumber()
+        : null;
     return {
       id: record.id,
       teachingAssignmentId: record.teachingAssignmentId,
@@ -103,24 +168,12 @@ export class AssistantshipsService {
       tariffId: record.tariffId,
       tariffName: record.tariff?.name ?? null,
       tariffRateClp: record.tariffRateClp?.toNumber() ?? null,
-      estimatedAmountClp:
-        record.weeklyHours && record.tariffRateClp
-          ? record.tariffRateClp
-              .mul(record.weeklyHours)
-              .mul(
-                Math.max(
-                  0,
-                  Math.floor(
-                    ((record.endsOn ?? record.semester.endsOn).getTime() -
-                      record.startsOn.getTime()) /
-                      86_400_000,
-                  ) + 1,
-                ),
-              )
-              .div(30)
-              .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
-              .toNumber()
-          : null,
+      tariffBasis: record.tariffBasis,
+      tariffReferenceMonthlyHours:
+        record.tariffReferenceMonthlyHours?.toNumber() ?? null,
+      estimatedAmountClp: estimatedPayment
+        ? Number(estimatedPayment.totalAmountClp)
+        : legacyAmount,
       schedules: record.schedules,
       state:
         record.startsOn > today
@@ -141,7 +194,7 @@ export class AssistantshipsService {
       ? await this.prisma.findPiiIds('Teacher', search)
       : [];
     const studentIds = search
-      ? await this.prisma.findPiiIds('Student', search)
+      ? await this.prisma.findPiiIds('Student', search, undefined, 'exclude')
       : [];
     const where: Prisma.AssistantshipWhereInput = {
       ...(filters.semesterId ? { semesterId: filters.semesterId } : {}),
@@ -270,10 +323,7 @@ export class AssistantshipsService {
       where: { semesterId },
       orderBy: { name: 'asc' },
     });
-    return tariffs.map((tariff) => ({
-      ...tariff,
-      monthlyRateClp: tariff.monthlyRateClp.toNumber(),
-    }));
+    return tariffs.map(viewTariff);
   }
   async budgetSummary(semesterId: string) {
     return this.semesterBudgets.assistantshipSummary(semesterId);
@@ -300,7 +350,7 @@ export class AssistantshipsService {
       if (input.id) {
         const current = await this.prisma.assistantshipTariff.findFirst({
           where: { id: input.id, semesterId: input.semesterId },
-          select: { id: true },
+          select: { id: true, basis: true, referenceMonthlyHours: true },
         });
         if (!current)
           throw new NotFoundException('Tarifa no encontrada para el semestre');
@@ -309,18 +359,20 @@ export class AssistantshipsService {
           data: {
             name: input.name.trim(),
             monthlyRateClp: new Prisma.Decimal(input.monthlyRateClp),
+            ...tariffTerms(input, current),
           },
         });
-        return { ...tariff, monthlyRateClp: tariff.monthlyRateClp.toNumber() };
+        return viewTariff(tariff);
       }
       const tariff = await this.prisma.assistantshipTariff.create({
         data: {
           semesterId: input.semesterId,
           name: input.name.trim(),
           monthlyRateClp: new Prisma.Decimal(input.monthlyRateClp),
+          ...tariffTerms(input),
         },
       });
-      return { ...tariff, monthlyRateClp: tariff.monthlyRateClp.toNumber() };
+      return viewTariff(tariff);
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -377,15 +429,20 @@ export class AssistantshipsService {
   async students(search: string) {
     const term = search.trim();
     if (term.length < 2) return [];
-    const ids = await this.prisma.findPiiIds('Student', term, [
-      'name',
-      'givenNames',
-      'paternalSurname',
-      'maternalSurname',
-      'email',
-      'personalEmail',
-      'rut',
-    ]);
+    const ids = await this.prisma.findPiiIds(
+      'Student',
+      term,
+      [
+        'name',
+        'givenNames',
+        'paternalSurname',
+        'maternalSurname',
+        'email',
+        'personalEmail',
+        'rut',
+      ],
+      'exact',
+    );
     if (!ids.length) return [];
     const students = await this.prisma.student.findMany({
       where: { id: { in: ids } },
@@ -433,7 +490,7 @@ export class AssistantshipsService {
     input: RegisterAssistantshipInput,
   ): Promise<AssistantshipView> {
     const record = await this.save(input);
-    if (!input.notifySchedule) return record;
+    if (input.applicationId || !input.notifySchedule) return record;
     if (
       !this.config.get<string>('RESEND_API_KEY') ||
       !this.config.get<string>('NOTIFICATIONS_FROM')
@@ -490,6 +547,7 @@ export class AssistantshipsService {
     input: RegisterAssistantshipInput,
     startsOn: Date,
     endsOn: Date,
+    hasApplicationAssignment: boolean,
   ) {
     const semester = await transaction.academicSemester.findUnique({
       where: { id: input.semesterId },
@@ -538,7 +596,8 @@ export class AssistantshipsService {
       endsOn > new Date(isoDate(semester!.endsOn))
     )
       invalid('SEMESTER_PERIOD', 'La ayudantía debe estar dentro del semestre');
-    const courseId = historical
+    const usesHistoricalCourse = historical && !hasApplicationAssignment;
+    const courseId = usesHistoricalCourse
       ? (input.courseId ?? assignment?.courseId)
       : assignment?.courseId;
     if (!courseId) invalid('ASSIGNMENT_NOT_FOUND', 'Selecciona una asignatura');
@@ -547,7 +606,7 @@ export class AssistantshipsService {
         'ASSIGNMENT_NOT_FOUND',
         'La asignatura no coincide con la asignación',
       );
-    if (historical) {
+    if (usesHistoricalCourse) {
       if (!input.careerId)
         invalid('CAREER_REQUIRED', 'Selecciona la carrera de la ayudantía');
       const membership = await transaction.curriculumCourse.findFirst({
@@ -556,7 +615,12 @@ export class AssistantshipsService {
       if (!membership)
         invalid('COURSE_CAREER', 'La asignatura no pertenece a esa carrera');
     }
-    return { semester: semester!, assignment, historical, courseId: courseId! };
+    return {
+      semester: semester!,
+      assignment,
+      historical: usesHistoricalCourse,
+      courseId: courseId!,
+    };
   }
 
   private async resolveAssistant(
@@ -672,6 +736,8 @@ export class AssistantshipsService {
                     assistantshipId: true,
                     studentId: true,
                     studentEmail: true,
+                    semesterId: true,
+                    teachingAssignmentId: true,
                   },
                 })
               : null;
@@ -699,11 +765,33 @@ export class AssistantshipsService {
                 'APPLICATION_STUDENT',
                 'Selecciona el estudiante vinculado a la postulación',
               );
+            if (
+              application.semesterId !== input.semesterId ||
+              !application.teachingAssignmentId ||
+              application.teachingAssignmentId !== input.teachingAssignmentId
+            )
+              invalid(
+                'APPLICATION_ASSIGNMENT',
+                'La carga debe corresponder a la asignación de la postulación',
+              );
           }
           const existing = id
             ? await transaction.assistantship.findUnique({
                 where: { id },
-                select: { id: true, tariffId: true, tariffRateClp: true },
+                select: {
+                  id: true,
+                  tariffId: true,
+                  tariffRateClp: true,
+                  tariffBasis: true,
+                  tariffReferenceMonthlyHours: true,
+                  application: {
+                    select: {
+                      studentId: true,
+                      semesterId: true,
+                      teachingAssignmentId: true,
+                    },
+                  },
+                },
               })
             : null;
           if (id && !existing)
@@ -711,12 +799,31 @@ export class AssistantshipsService {
               code: 'NOT_FOUND',
               message: 'La ayudantía no existe',
             });
+          const linkedApplication = existing?.application;
+          if (
+            linkedApplication &&
+            ((linkedApplication.studentId &&
+              linkedApplication.studentId !== input.studentId) ||
+              (linkedApplication.semesterId &&
+                linkedApplication.semesterId !== input.semesterId) ||
+              (linkedApplication.teachingAssignmentId &&
+                linkedApplication.teachingAssignmentId !==
+                  input.teachingAssignmentId))
+          )
+            invalid(
+              'APPLICATION_ASSIGNMENT',
+              'La carga debe corresponder al estudiante y a la asignación de la postulación',
+            );
           const { semester, assignment, historical, courseId } =
             await this.resolveAcademicContext(
               transaction,
               input,
               startsOn,
               endsOn,
+              Boolean(
+                application?.teachingAssignmentId ??
+                linkedApplication?.teachingAssignmentId,
+              ),
             );
           if (!input.tariffId)
             invalid('TARIFF_REQUIRED', 'Selecciona una tarifa de ayudantía');
@@ -728,10 +835,24 @@ export class AssistantshipsService {
               'INVALID_TARIFF',
               'La tarifa no pertenece al semestre seleccionado',
             );
-          const tariffRateClp =
+          if (application && !usesScheduledAssistantshipTariff(tariff!.basis))
+            invalid(
+              'APPLICATION_TARIFF',
+              'Selecciona una tarifa por horas programadas para la postulación',
+            );
+          const tariffSnapshot =
             existing?.tariffId === tariff!.id && existing.tariffRateClp
-              ? existing.tariffRateClp
-              : tariff!.monthlyRateClp;
+              ? {
+                  tariffRateClp: existing.tariffRateClp,
+                  tariffBasis: existing.tariffBasis,
+                  tariffReferenceMonthlyHours:
+                    existing.tariffReferenceMonthlyHours,
+                }
+              : {
+                  tariffRateClp: tariff!.monthlyRateClp,
+                  tariffBasis: tariff!.basis,
+                  tariffReferenceMonthlyHours: tariff!.referenceMonthlyHours,
+                };
           const assistant = await this.resolveAssistant(transaction, input);
           const approval = await transaction.assistantCourseApproval.findUnique(
             {
@@ -797,7 +918,7 @@ export class AssistantshipsService {
             endsOn,
             weeklyHours: input.weeklyHours ?? null,
             tariffId: tariff!.id,
-            tariffRateClp,
+            ...tariffSnapshot,
             schedules: {
               ...(id ? { deleteMany: {} } : {}),
               create: schedules.map((schedule) => ({

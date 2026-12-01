@@ -1,5 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import {
+  developmentEnvironmentFile,
+  ignoreDevelopmentEnvironmentFile,
+} from './config/development-environment';
 import { GraphQLModule } from '@nestjs/graphql';
 import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
 import { join } from 'node:path';
@@ -32,6 +36,8 @@ import { TermsAcceptanceGuard } from './legal-terms/terms-acceptance.guard';
 import { CareersModule } from './careers/careers.module';
 import { SemesterBudgetsModule } from './semester-budgets/semester-budgets.module';
 import { TitulationsModule } from './titulations/titulations.module';
+import { EditorialModule } from './editorial/editorial.module';
+import { SystemAuditModule } from './system-audit/system-audit.module';
 
 const devProviders =
   process.env.NODE_ENV !== 'production'
@@ -42,8 +48,8 @@ const devProviders =
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      ignoreEnvFile: process.env.NODE_ENV === 'production',
-      envFilePath: ['.env.local', '.env.pii', '.env.development', '.env'],
+      ignoreEnvFile: ignoreDevelopmentEnvironmentFile(),
+      envFilePath: developmentEnvironmentFile,
     }),
     GraphQLModule.forRoot<ApolloDriverConfig>({
       driver: ApolloDriver,
@@ -79,6 +85,8 @@ const devProviders =
     CareersModule,
     SemesterBudgetsModule,
     TitulationsModule,
+    EditorialModule,
+    SystemAuditModule,
     HealthModule,
   ],
   controllers: [AppController],

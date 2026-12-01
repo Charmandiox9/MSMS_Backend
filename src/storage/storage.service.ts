@@ -4,24 +4,38 @@ import {
   ServiceUnavailableException,
   NotFoundException,
   BadRequestException,
+  Inject,
+  UnauthorizedException,
+  ConflictException,
 } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
 import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  type HeadObjectCommandOutput,
   PutObjectCommand,
   HeadBucketCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { randomUUID } from 'crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { extname } from 'path';
 import { Readable } from 'node:stream';
 import {
-  signStorageTransfer,
-  verifyStorageTransfer,
+  MAX_STORAGE_UPLOAD_BYTES,
+  type StorageTransfer,
 } from './storage-transfer-token';
+import {
+  evidenceDisposition,
+  isEvidencePreviewType,
+  type EvidencePreviewType,
+} from './evidence-response';
+
+const MAX_TRANSFER_TTL_SECONDS = 300;
+const FORMS_REGISTRATION_WINDOW_MS = 10 * 60 * 1000;
 
 export interface PresignedUpload {
   key: string;
@@ -41,8 +55,12 @@ export class StorageService implements OnModuleDestroy {
   private readonly presignedUrlExpiresIn: number;
   private readonly client: S3Client | undefined;
   private readonly signingClient: S3Client | undefined;
+  private readonly streamClient: S3Client | undefined;
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Inject(CACHE_MANAGER) private readonly cache: Cache,
+  ) {
     if (
       !['backend', 'direct'].includes(
         configService.get<string>('STORAGE_TRANSFER_MODE', 'backend'),
@@ -84,6 +102,7 @@ export class StorageService implements OnModuleDestroy {
         `https://${accountId}.r2.cloudflarestorage.com`
       : this.configService.get<string>('S3_ENDPOINT');
     if (!endpoint) throw new Error('S3_ENDPOINT es obligatorio');
+    if (this.usesBackendTransfer()) this.transferSecret();
     const publicEndpoint =
       (this.usesBackendTransfer()
         ? endpoint
@@ -102,6 +121,12 @@ export class StorageService implements OnModuleDestroy {
       endpoint,
       ...options,
     });
+    // A precomputed Content-MD5 keeps streamed PUTs interoperable with R2 and S3.
+    this.streamClient = new S3Client({
+      endpoint,
+      ...options,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+    });
     this.signingClient =
       isR2 || publicEndpoint === endpoint
         ? this.client
@@ -116,12 +141,14 @@ export class StorageService implements OnModuleDestroy {
 
   onModuleDestroy() {
     this.client?.destroy();
+    this.streamClient?.destroy();
     if (this.signingClient !== this.client) this.signingClient?.destroy();
   }
 
   async createPresignedUpload(
     fileName: string,
     contentType: string,
+    externalResponseId?: string,
   ): Promise<PresignedUpload> {
     if (!this.signingClient || !this.bucketName) {
       throw new ServiceUnavailableException(
@@ -130,44 +157,113 @@ export class StorageService implements OnModuleDestroy {
     }
 
     const key = this.buildObjectKey(fileName);
-    if (this.usesBackendTransfer()) {
-      if (!['application/pdf', 'image/jpeg', 'image/png'].includes(contentType))
-        throw new BadRequestException('El archivo debe ser PDF, JPG o PNG');
-      return {
-        key,
-        uploadUrl: this.createTransferUrl('upload', key, contentType),
-        expiresIn: this.presignedUrlExpiresIn,
-      };
+    const backend = this.usesBackendTransfer();
+    if (
+      (backend || externalResponseId) &&
+      !isEvidencePreviewType(contentType)
+    ) {
+      throw new BadRequestException('El archivo debe ser PDF, JPG o PNG');
     }
-    const command = new PutObjectCommand({
-      Bucket: this.bucketName,
-      Key: key,
-      ContentType: contentType,
-    });
-    const uploadUrl = await getSignedUrl(this.signingClient, command, {
-      expiresIn: this.presignedUrlExpiresIn,
-    });
+    const uploadUrl = backend
+      ? await this.createTransferUrl('upload', key, contentType, {
+          createOnly: Boolean(externalResponseId),
+        })
+      : await getSignedUrl(
+          this.signingClient,
+          new PutObjectCommand({
+            Bucket: this.bucketName,
+            Key: key,
+            ContentType: contentType,
+            ...(externalResponseId ? { IfNoneMatch: '*' } : {}),
+          }),
+          { expiresIn: this.presignedUrlExpiresIn },
+        );
+    if (externalResponseId) {
+      await this.cache.set(
+        this.formsEvidenceKey(key),
+        { externalResponseId, contentType },
+        this.presignedUrlExpiresIn * 1000 + FORMS_REGISTRATION_WINDOW_MS,
+      );
+    }
 
     return { key, uploadUrl, expiresIn: this.presignedUrlExpiresIn };
   }
 
-  async createPresignedDownload(key: string): Promise<PresignedDownload> {
+  async requireFormsEvidence(externalResponseId: string, key: string) {
+    const grant = await this.cache.get<{
+      externalResponseId: string;
+      contentType: string;
+    }>(this.formsEvidenceKey(key));
+    if (!grant || grant.externalResponseId !== externalResponseId)
+      throw new BadRequestException(
+        'La evidencia no está autorizada para esta respuesta',
+      );
+    if (!this.client || !this.bucketName)
+      throw new ServiceUnavailableException('Almacenamiento no configurado');
+    let object: HeadObjectCommandOutput;
+    try {
+      object = await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucketName, Key: key }),
+      );
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        ['NotFound', 'NoSuchKey'].includes(error.name)
+      )
+        throw new BadRequestException(
+          'Sube la evidencia antes de registrar la respuesta',
+        );
+      throw new ServiceUnavailableException(
+        'No se pudo verificar la evidencia',
+      );
+    }
+    if (
+      object.ContentType !== grant.contentType ||
+      !object.ContentLength ||
+      object.ContentLength > MAX_STORAGE_UPLOAD_BYTES
+    )
+      throw new BadRequestException(
+        'La evidencia no coincide con la autorización de subida',
+      );
+    return grant.contentType;
+  }
+
+  private formsEvidenceKey(key: string) {
+    return `storage:forms-evidence:v1:${key}`;
+  }
+
+  async createPresignedDownload(
+    key: string,
+    previewType?: EvidencePreviewType,
+  ): Promise<PresignedDownload> {
     if (!this.signingClient || !this.bucketName) {
       throw new ServiceUnavailableException(
         'El almacenamiento de objetos no está habilitado en este entorno',
       );
     }
 
+    if (
+      (this.usesBackendTransfer() || previewType) &&
+      !this.isEvidenceKey(key.replace(/^\//, ''))
+    )
+      throw new NotFoundException('Archivo no encontrado');
     const resolvedKey = await this.resolveExistingKey(key);
     if (this.usesBackendTransfer()) {
       return {
-        downloadUrl: this.createTransferUrl('download', resolvedKey),
+        downloadUrl: await this.createTransferUrl(
+          'download',
+          resolvedKey,
+          previewType,
+        ),
         expiresIn: this.presignedUrlExpiresIn,
       };
     }
     const command = new GetObjectCommand({
       Bucket: this.bucketName,
       Key: resolvedKey,
+      ResponseContentDisposition: evidenceDisposition(resolvedKey, previewType),
+      ResponseContentType: previewType ?? 'application/octet-stream',
+      ResponseCacheControl: 'private, no-store',
     });
     const downloadUrl = await getSignedUrl(this.signingClient, command, {
       expiresIn: this.presignedUrlExpiresIn,
@@ -176,12 +272,27 @@ export class StorageService implements OnModuleDestroy {
     return { downloadUrl, expiresIn: this.presignedUrlExpiresIn };
   }
 
-  verifyTransfer(token: string | undefined, action: 'upload' | 'download') {
+  async verifyTransfer(
+    token: string | undefined,
+    action: StorageTransfer['action'],
+  ) {
     if (!this.usesBackendTransfer())
       throw new ServiceUnavailableException(
         'Transferencia backend deshabilitada',
       );
-    return verifyStorageTransfer(token, action, this.transferSecret());
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token))
+      throw new UnauthorizedException('URL de archivo inválida o caducada');
+    const grant = await this.cache.get<StorageTransfer>(
+      this.transferCacheKey(token),
+    );
+    if (
+      !grant ||
+      grant.action !== action ||
+      grant.expiresAt <= Date.now() ||
+      !this.isEvidenceKey(grant.key)
+    )
+      throw new UnauthorizedException('URL de archivo inválida o caducada');
+    return grant;
   }
 
   async uploadFile(
@@ -189,21 +300,64 @@ export class StorageService implements OnModuleDestroy {
     contentType: string,
     body: Buffer,
     signal: AbortSignal,
+    createOnly = false,
   ) {
-    if (!this.client || !this.bucketName)
+    await this.putFile(
+      key,
+      contentType,
+      body,
+      body.length,
+      signal,
+      undefined,
+      createOnly,
+    );
+  }
+
+  async uploadStream(
+    key: string,
+    contentType: string,
+    body: Readable,
+    length: number,
+    signal: AbortSignal,
+    contentMd5: string,
+  ) {
+    await this.putFile(key, contentType, body, length, signal, contentMd5);
+  }
+
+  private async putFile(
+    key: string,
+    contentType: string,
+    body: Buffer | Readable,
+    length: number,
+    signal: AbortSignal,
+    contentMd5?: string,
+    createOnly = false,
+  ) {
+    const client = contentMd5 ? this.streamClient : this.client;
+    if (!client || !this.bucketName)
       throw new ServiceUnavailableException('Almacenamiento no configurado');
     try {
-      await this.client.send(
+      await client.send(
         new PutObjectCommand({
           Bucket: this.bucketName,
           Key: key,
           Body: body,
           ContentType: contentType,
-          ContentLength: body.length,
+          ContentLength: length,
+          ...(contentMd5 ? { ContentMD5: contentMd5 } : {}),
+          ...(createOnly ? { IfNoneMatch: '*' } : {}),
         }),
         { abortSignal: signal },
       );
-    } catch {
+    } catch (error: unknown) {
+      if (
+        createOnly &&
+        error instanceof Error &&
+        ['PreconditionFailed', 'ConditionalRequestConflict'].includes(
+          error.name,
+        )
+      )
+        throw new ConflictException('La evidencia ya fue subida');
       throw new ServiceUnavailableException('No se pudo guardar el archivo');
     }
   }
@@ -230,7 +384,7 @@ export class StorageService implements OnModuleDestroy {
     }
   }
 
-  async downloadFile(key: string, signal: AbortSignal) {
+  async downloadFile(key: string, signal: AbortSignal, range?: string) {
     if (!this.client || !this.bucketName)
       throw new ServiceUnavailableException('Almacenamiento no configurado');
     try {
@@ -238,11 +392,16 @@ export class StorageService implements OnModuleDestroy {
         new GetObjectCommand({
           Bucket: this.bucketName,
           Key: key,
+          ...(range ? { Range: range } : {}),
         }),
         { abortSignal: signal },
       );
       if (!(result.Body instanceof Readable)) throw new Error('Missing stream');
-      return { body: result.Body, length: result.ContentLength };
+      return {
+        body: result.Body,
+        length: result.ContentLength,
+        ...(result.ContentRange ? { contentRange: result.ContentRange } : {}),
+      };
     } catch (error: unknown) {
       if (
         error &&
@@ -263,19 +422,47 @@ export class StorageService implements OnModuleDestroy {
   }
 
   private transferSecret() {
-    const secret = this.configService.get<string>('JWT_SECRET');
-    if (!secret || secret.length < 32)
-      throw new ServiceUnavailableException(
-        'Configura JWT_SECRET con al menos 32 caracteres',
+    const secret = this.configService.get<string>('STORAGE_TRANSFER_SECRET');
+    if (
+      !secret ||
+      secret.trim().length < 32 ||
+      secret === this.configService.get<string>('JWT_SECRET')
+    )
+      throw new Error(
+        'Configura STORAGE_TRANSFER_SECRET con al menos 32 caracteres y distinto de JWT_SECRET',
       );
     return secret;
   }
 
-  private createTransferUrl(
+  private transferCacheKey(token: string): string {
+    const digest = createHmac('sha256', this.transferSecret())
+      .update(token)
+      .digest('hex');
+    return `storage:evidence:v2:${digest}`;
+  }
+
+  private isEvidenceKey(key: string): boolean {
+    return ['uploads/', `${this.bucketName}/uploads/`].some(
+      (prefix) =>
+        key.startsWith(prefix) &&
+        !key
+          .slice(prefix.length)
+          .split('/')
+          .some(
+            (part) =>
+              !part || part === '.' || part === '..' || part.includes('\\'),
+          ),
+    );
+  }
+
+  private async createTransferUrl(
     action: 'upload' | 'download',
     key: string,
     contentType?: string,
+    { createOnly = false } = {},
   ) {
+    if (!this.isEvidenceKey(key))
+      throw new NotFoundException('Archivo no encontrado');
     const frontend = this.configService.get<string>('FRONTEND_URL');
     const base =
       this.configService.get<string>('PUBLIC_API_URL')?.trim() ||
@@ -293,18 +480,20 @@ export class StorageService implements OnModuleDestroy {
     )
       throw new ServiceUnavailableException('PUBLIC_API_URL inválida');
     url.search = '';
-    url.searchParams.set(
-      'token',
-      signStorageTransfer(
-        {
-          action,
-          key,
-          ...(contentType ? { contentType } : {}),
-          expiresAt: Date.now() + this.presignedUrlExpiresIn * 1000,
-        },
-        this.transferSecret(),
-      ),
+    const token = randomBytes(32).toString('base64url');
+    const ttl = this.presignedUrlExpiresIn * 1000;
+    await this.cache.set<StorageTransfer>(
+      this.transferCacheKey(token),
+      {
+        action,
+        key,
+        ...(contentType ? { contentType } : {}),
+        ...(createOnly ? { createOnly } : {}),
+        expiresAt: Date.now() + ttl,
+      },
+      ttl,
     );
+    url.searchParams.set('token', token);
     return url.toString();
   }
 
@@ -368,8 +557,12 @@ export class StorageService implements OnModuleDestroy {
         '900',
       ),
     );
-    return Number.isInteger(configured) && configured > 0 && configured <= 3600
-      ? configured
-      : 900;
+    const expiresIn =
+      Number.isInteger(configured) && configured > 0 && configured <= 3600
+        ? configured
+        : 900;
+    return this.usesBackendTransfer()
+      ? Math.min(expiresIn, MAX_TRANSFER_TTL_SECONDS)
+      : expiresIn;
   }
 }

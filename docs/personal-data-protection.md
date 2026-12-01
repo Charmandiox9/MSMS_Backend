@@ -60,7 +60,8 @@ Prisma sin esta extensión y conexiones externas no deben usarse para datos
 personales, excepto la herramienta explícita de conversión. Los campos nuevos
 requieren actualizar el inventario y sus pruebas.
 
-Los cachés de sesiones y usuarios contienen sobres autenticados. Los JWT
+Los cachés de sesiones y usuarios contienen sobres autenticados con
+`AUTH_SESSION_ENCRYPTION_KEY`, independiente de las claves PII. Los JWT
 contienen solo `sub`, además de los metadatos propios de firma/expiración.
 `/api/auth/session` reconstruye correo, roles y avatar desde la cuenta activa
 mediante ActiveUserService, con su caché cifrada de 60 segundos. No devuelve
@@ -90,8 +91,10 @@ sin convertir. No desplegar esta versión antes de completar el procedimiento.
    RUT y códigos. Las coincidencias se rechazan; no se fusionan automáticamente.
 2. Configurar claves en el gestor de secretos. En local,
    `node scripts/create-pii-keys.mjs` crea `.env.pii` sin imprimir secretos ni
-   sobrescribir un archivo existente. El archivo está excluido de Git; debe
-   restringirse mediante permisos del sistema y respaldarse por separado.
+   sobrescribir un archivo existente. Para configurar una base local nueva,
+   incorpora esas variables a `.env.development`. Conserva las claves existentes
+   cuando la base ya contenga datos cifrados. Respalda las claves por separado
+   y restringe el acceso mediante permisos del sistema.
 3. En la base autorizada y con la aplicación en mantenimiento, aplicar las
    migraciones pendientes con `prisma migrate deploy`.
 4. Ejecutar `ts-node --transpile-only scripts/backfill-pii.ts --apply`. La opción

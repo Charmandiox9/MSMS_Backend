@@ -8,6 +8,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UpdateSemesterBudgetDto } from './semester-budgets.dto';
 import { SemesterBudgetCategoryCode } from '@prisma/client';
 import { calculateHourlyPayment } from '../academic/hourly-payment-calculator';
+import {
+  estimateScheduledAssistantshipPayment,
+  legacyAssistantshipAmount,
+  usesScheduledAssistantshipTariff,
+} from '../assistantships/assistantship-payment-calculator';
 
 const inferredCategoryCode = (
   name: string,
@@ -24,6 +29,17 @@ const inferredCategoryCode = (
   return undefined;
 };
 
+function findCategoryAllocation<
+  T extends { name: string; code: SemesterBudgetCategoryCode | null },
+>(allocations: T[], code: SemesterBudgetCategoryCode) {
+  return (
+    allocations.find((item) => item.code === code) ??
+    allocations.find(
+      (item) => item.code === null && inferredCategoryCode(item.name) === code,
+    )
+  );
+}
+
 const BUDGET_INCLUDE = {
   allocations: { orderBy: { name: 'asc' as const } },
   thresholds: {
@@ -34,22 +50,21 @@ const BUDGET_INCLUDE = {
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 
-function assistantshipAmount(
-  hourlyRate: Prisma.Decimal,
-  weeklyHours: Prisma.Decimal,
-  start: Date,
-  end: Date,
-) {
-  const days = Math.max(
-    0,
-    Math.floor((end.getTime() - start.getTime()) / MILLISECONDS_PER_DAY) + 1,
-  );
-  return hourlyRate.mul(weeklyHours).mul(days).div(30);
-}
-
 const assistantshipBudgetFields = {
   weeklyHours: true,
+  tariffBasis: true,
   tariffRateClp: true,
+  tariffReferenceMonthlyHours: true,
+  startsOn: true,
+  endsOn: true,
+  schedules: {
+    select: { weekday: true, startsAtMinute: true, endsAtMinute: true },
+  },
+} as const;
+
+const hourlyContractBudgetFields = {
+  hourlyRateClp: true,
+  directHours: true,
   startsOn: true,
   endsOn: true,
 } as const;
@@ -73,6 +88,7 @@ export class SemesterBudgetsService {
       allocations:
         budget?.allocations.map((item) => ({
           ...item,
+          code: item.code ?? inferredCategoryCode(item.name) ?? null,
           amountClp: item.amountClp.toNumber(),
         })) ?? [],
       thresholds:
@@ -86,6 +102,15 @@ export class SemesterBudgetsService {
   }
 
   async update(semesterId: string, dto: UpdateSemesterBudgetDto) {
+    if (
+      dto.allocations.some(
+        ({ code, name }) => code === null && inferredCategoryCode(name),
+      )
+    ) {
+      throw new BadRequestException(
+        'Para dejar una categoría sin vínculo, usa un nombre distinto de Ayudantías o Profesores por hora',
+      );
+    }
     const allocations = dto.allocations.map((item) => ({
       ...item,
       code: item.code ?? inferredCategoryCode(item.name),
@@ -218,29 +243,34 @@ export class SemesterBudgetsService {
       include: { budget: { include: { allocations: true } } },
     });
     if (!semester) throw new NotFoundException('Semestre no encontrado');
-    const allocation = semester.budget?.allocations.find(
-      (item) =>
-        item.code === SemesterBudgetCategoryCode.ASSISTANTSHIPS ||
-        inferredCategoryCode(item.name) ===
-          SemesterBudgetCategoryCode.ASSISTANTSHIPS,
+    const allocation = findCategoryAllocation(
+      semester.budget?.allocations ?? [],
+      SemesterBudgetCategoryCode.ASSISTANTSHIPS,
     );
     const records = await this.prisma.assistantship.findMany({
       where: { semesterId },
       select: assistantshipBudgetFields,
     });
-    const unpricedCount = records.filter(
-      (record) => !record.weeklyHours || !record.tariffRateClp,
-    ).length;
+    let unpricedCount = 0;
     const occupied = records.reduce((sum, record) => {
-      if (!record.weeklyHours || !record.tariffRateClp) return sum;
-      return sum.add(
-        assistantshipAmount(
-          record.tariffRateClp,
-          record.weeklyHours,
-          record.startsOn,
-          record.endsOn ?? semester.endsOn,
-        ),
-      );
+      if (usesScheduledAssistantshipTariff(record.tariffBasis)) {
+        const payment = estimateScheduledAssistantshipPayment(
+          record,
+          semester.endsOn,
+        );
+        if (payment) return sum.add(payment.totalAmountClp);
+      } else if (record.weeklyHours && record.tariffRateClp) {
+        return sum.add(
+          legacyAssistantshipAmount(
+            record.tariffRateClp,
+            record.weeklyHours,
+            record.startsOn,
+            record.endsOn ?? semester.endsOn,
+          ),
+        );
+      }
+      unpricedCount++;
+      return sum;
     }, new Prisma.Decimal(0));
     const allocatedAmountClp = allocation?.amountClp ?? new Prisma.Decimal(0);
     const occupiedAmountClp = occupied.toDecimalPlaces(
@@ -261,6 +291,35 @@ export class SemesterBudgetsService {
             .toNumber(),
       assistantships: records.length,
       unpricedCount,
+    };
+  }
+
+  async hourlyTeachersSummary(semesterId: string) {
+    const semester = await this.prisma.academicSemester.findUnique({
+      where: { id: semesterId },
+      select: { name: true, budget: { include: { allocations: true } } },
+    });
+    if (!semester) throw new NotFoundException('Semestre no encontrado');
+
+    const allocation = findCategoryAllocation(
+      semester.budget?.allocations ?? [],
+      SemesterBudgetCategoryCode.HOURLY_TEACHERS,
+    );
+    const contracts = await this.prisma.hourlyTeachingContract.findMany({
+      where: { semesterId },
+      select: hourlyContractBudgetFields,
+    });
+    const estimatedClp = contracts.reduce(
+      (total, contract) =>
+        total + Number(calculateHourlyPayment(contract).totalAmountClp),
+      0,
+    );
+
+    return {
+      semesterName: semester.name,
+      categoryName: allocation?.name ?? null,
+      allocatedClp: allocation?.amountClp.toNumber() ?? null,
+      estimatedClp,
     };
   }
 
@@ -287,12 +346,7 @@ export class SemesterBudgetsService {
     const [contracts, assistantships] = await Promise.all([
       this.prisma.hourlyTeachingContract.findMany({
         where: { semesterId: semester.id },
-        select: {
-          hourlyRateClp: true,
-          directHours: true,
-          startsOn: true,
-          endsOn: true,
-        },
+        select: hourlyContractBudgetFields,
       }),
       this.prisma.assistantship.findMany({
         where: { semesterId: semester.id },
@@ -317,12 +371,23 @@ export class SemesterBudgetsService {
     }
 
     let unpricedAssistantships = 0;
-    for (const {
-      weeklyHours,
-      tariffRateClp,
-      startsOn,
-      endsOn,
-    } of assistantships) {
+    for (const record of assistantships) {
+      if (usesScheduledAssistantshipTariff(record.tariffBasis)) {
+        const payment = estimateScheduledAssistantshipPayment(
+          record,
+          semester.endsOn,
+        );
+        if (payment) {
+          for (const month of payment.months) {
+            const amounts = monthAmounts(month.month);
+            amounts.assistants = amounts.assistants.add(month.amountClp);
+          }
+        } else {
+          unpricedAssistantships++;
+        }
+        continue;
+      }
+      const { weeklyHours, tariffRateClp, startsOn, endsOn } = record;
       if (!weeklyHours || !tariffRateClp) {
         unpricedAssistantships++;
         continue;
@@ -337,7 +402,12 @@ export class SemesterBudgetsService {
         );
         const amounts = monthAmounts(cursor.toISOString().slice(0, 7));
         amounts.assistants = amounts.assistants.add(
-          assistantshipAmount(tariffRateClp, weeklyHours, cursor, lastDay),
+          legacyAssistantshipAmount(
+            tariffRateClp,
+            weeklyHours,
+            cursor,
+            lastDay,
+          ),
         );
         cursor.setTime(nextMonth.getTime());
       }
