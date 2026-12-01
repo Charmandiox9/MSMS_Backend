@@ -197,13 +197,16 @@ describe('AssistantshipsService', () => {
     });
     expect(result.scheduleNotificationSent).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith({
-      to: assistant.email,
-      subject: 'Horario de ayudantía confirmado',
-      text: expect.stringMatching(
-        /lunes 08:10–09:40 · Sala 2[\s\S]*agosto de 2026: \$41\.333[\s\S]*octubre de 2026: \$41\.334[\s\S]*diciembre de 2026: \$41\.333\nTotal estimado: \$204\.000/,
-      ),
-    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: assistant.email,
+        subject: 'Horario de ayudantía confirmado',
+        text: expect.stringMatching(
+          /lunes 08:10–09:40 · Sala 2[\s\S]*agosto de 2026: \$41\.333[\s\S]*octubre de 2026: \$41\.334[\s\S]*diciembre de 2026: \$41\.333\nTotal estimado: \$204\.000/,
+        ),
+        html: expect.stringContaining('MARSYS'),
+      }),
+    );
     expect(
       transaction.assistantship.create.mock.invocationCallOrder[0],
     ).toBeLessThan(send.mock.invocationCallOrder[0]);
@@ -622,17 +625,20 @@ describe('AssistantshipsService', () => {
       data: { assistantshipId: record.id, studentId: input.studentId },
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith({
-      to: assistant.email,
-      subject: 'Horario de ayudantía confirmado',
-      text: expect.stringContaining(`lunes 08:10–09:40\n\nDesglose mensual del pago estimado (CLP)
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: assistant.email,
+        subject: 'Horario de ayudantía confirmado',
+        text: expect.stringContaining(`lunes 08:10–09:40\n\nDesglose mensual del pago estimado (CLP)
 - agosto de 2026: $37.500
 - septiembre de 2026: $30.000
 - octubre de 2026: $30.000
 - noviembre de 2026: $37.500
 - diciembre de 2026: $30.000
 Total estimado: $165.000`),
-    });
+        html: expect.stringContaining('MARSYS'),
+      }),
+    );
     expect(
       transaction.assistantshipApplication.updateMany.mock
         .invocationCallOrder[0],

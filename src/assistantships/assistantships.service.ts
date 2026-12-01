@@ -20,6 +20,7 @@ import {
 } from './assistantships.dto';
 import { SemesterBudgetsService } from '../semester-budgets/semester-budgets.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { assistantshipScheduleEmail } from './assistantship-schedule-email';
 import {
   estimateScheduledAssistantshipPayment,
   legacyAssistantshipAmount,
@@ -61,7 +62,7 @@ const paymentCurrency = new Intl.NumberFormat('es-CL', {
   currency: 'CLP',
 });
 
-function estimatedPaymentLines(
+function estimatedPaymentSummary(
   record: AssistantshipRecord,
   total: number | null,
 ) {
@@ -106,17 +107,17 @@ function estimatedPaymentLines(
       previous = cumulative;
     }
   }
-  if (total === null || !months.length) return [];
+  if (total === null || !months.length) {
+    return { paymentMonths: [], totalAmountLabel: null };
+  }
 
-  return [
-    '',
-    'Desglose mensual del pago estimado (CLP)',
-    ...months.map(
-      ({ month, amount }) =>
-        `- ${paymentMonth.format(new Date(`${month}-01`))}: ${paymentCurrency.format(amount)}`,
-    ),
-    `Total estimado: ${paymentCurrency.format(total)}`,
-  ];
+  return {
+    paymentMonths: months.map(({ month, amount }) => ({
+      monthLabel: paymentMonth.format(new Date(`${month}-01`)),
+      amountLabel: paymentCurrency.format(amount),
+    })),
+    totalAmountLabel: paymentCurrency.format(total),
+  };
 }
 const invalid = (code: string, message: string): never => {
   throw new BadRequestException({ code, message });
@@ -576,27 +577,35 @@ export class AssistantshipsService {
     ];
     const hour = (minute: number) =>
       `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
-    const schedule = record.schedules.map(
-      ({ weekday, startsAtMinute, endsAtMinute, location }) =>
-        `- ${dayNames[weekday - 1]} ${hour(startsAtMinute)}–${hour(endsAtMinute)}${location ? ` · ${location}` : ''}`,
+    const schedules = record.schedules.map(
+      ({ weekday, startsAtMinute, endsAtMinute, location }) => ({
+        dayName: dayNames[weekday - 1],
+        timeRange: `${hour(startsAtMinute)}–${hour(endsAtMinute)}`,
+        location: location ?? null,
+      }),
     );
     const date = (value: string) =>
       new Intl.DateTimeFormat('es-CL', {
         dateStyle: 'long',
         timeZone: 'UTC',
       }).format(new Date(value));
+    const { paymentMonths, totalAmountLabel } = estimatedPaymentSummary(
+      record,
+      view.estimatedAmountClp,
+    );
     try {
-      await this.notifications.send({
-        to: view.assistantEmail,
-        subject: 'Horario de ayudantía confirmado',
-        text: [
-          `Se confirmó el horario de tu ayudantía de ${view.courseName} para el semestre ${view.semesterName}.`,
-          `Vigencia: ${date(view.startsOn)} al ${date(view.endsOn ?? input.endsOn)}.`,
-          '',
-          ...schedule,
-          ...estimatedPaymentLines(record, view.estimatedAmountClp),
-        ].join('\n'),
-      });
+      await this.notifications.send(
+        assistantshipScheduleEmail({
+          to: view.assistantEmail,
+          courseName: view.courseName,
+          semesterName: view.semesterName,
+          startsOnLabel: date(view.startsOn),
+          endsOnLabel: date(view.endsOn ?? input.endsOn),
+          schedules,
+          paymentMonths,
+          totalAmountLabel,
+        }),
+      );
       return { ...view, scheduleNotificationSent: true };
     } catch {
       this.logger.warn(
