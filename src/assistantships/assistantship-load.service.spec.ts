@@ -121,12 +121,23 @@ function createFixture(...applications: Application[]) {
       return Promise.resolve(confirmation);
     },
   );
+  const findDirect = jest.fn(() =>
+    Promise.resolve(
+      applications
+        .filter((item) => item.status !== 'REJECTED')
+        .map((item) => item.assistantship)
+        .filter((entry): entry is NonNullable<Application['assistantship']> =>
+          Boolean(entry),
+        ),
+    ),
+  );
   const prisma = {
     academicSemester: {
       findUnique: jest.fn().mockResolvedValue({ name: '2026-1' }),
     },
     student: { findUnique: jest.fn().mockResolvedValue({ email: recipient }) },
     assistantshipApplication: { findMany: findApplications },
+    assistantship: { findMany: findDirect },
     assistantshipLoadConfirmation: {
       findUnique: jest.fn(() => Promise.resolve(confirmation)),
       create,
@@ -143,7 +154,7 @@ function createFixture(...applications: Application[]) {
     { send } as unknown as NotificationsService,
     new ConfigService({ ASSISTANTSHIP_LOAD_REPLY_TO: 'staff@example.test' }),
   );
-  return { service, applications, findApplications, create, send };
+  return { service, applications, findApplications, findDirect, create, send };
 }
 
 describe('Student assistantship load', () => {
@@ -316,5 +327,38 @@ describe('Student assistantship load', () => {
       ConflictException,
     );
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes manually registered assistantships in the consolidated load and email', async () => {
+    const { service, findDirect, send } = createFixture();
+    findDirect.mockResolvedValue([
+      assistantship('20101', 60, 1000),
+      assistantship('20102', 90, 2000),
+    ]);
+
+    const preview = await service.preview(scope);
+    expect(preview).toMatchObject({
+      state: 'READY',
+      totalAmountClp: 8000,
+    });
+    expect(preview.rows).toHaveLength(2);
+
+    await service.confirm(scope, 'coordinator-1', preview.revision);
+    await expect(service.send(scope, preview.revision)).resolves.toMatchObject({
+      state: 'SENT',
+    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: recipient,
+        text: expect.stringContaining('Course 20101'),
+      }),
+      'assistantship-load/confirmation-1',
+    );
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('Course 20102'),
+      }),
+      'assistantship-load/confirmation-1',
+    );
   });
 });

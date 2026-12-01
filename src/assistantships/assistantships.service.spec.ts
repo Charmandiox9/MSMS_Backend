@@ -197,11 +197,16 @@ describe('AssistantshipsService', () => {
     });
     expect(result.scheduleNotificationSent).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith({
-      to: assistant.email,
-      subject: 'Horario de ayudantía confirmado',
-      text: expect.stringContaining('lunes 08:10–09:40 · Sala 2'),
-    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: assistant.email,
+        subject: 'Horario de ayudantía confirmado',
+        text: expect.stringMatching(
+          /lunes 08:10–09:40 · Sala 2[\s\S]*agosto de 2026: \$41\.333[\s\S]*octubre de 2026: \$41\.334[\s\S]*diciembre de 2026: \$41\.333\nTotal estimado: \$204\.000/,
+        ),
+        html: expect.stringContaining('MARSYS'),
+      }),
+    );
     expect(
       transaction.assistantship.create.mock.invocationCallOrder[0],
     ).toBeLessThan(send.mock.invocationCallOrder[0]);
@@ -576,7 +581,7 @@ describe('AssistantshipsService', () => {
     expect(transaction.student.update).not.toHaveBeenCalled();
   });
 
-  it('links an approved application in the assistantship registration transaction', async () => {
+  it('emails the schedule and monthly estimate after linking an approved application', async () => {
     const input = {
       ...validInput(),
       applicationId: 'application-1',
@@ -599,7 +604,16 @@ describe('AssistantshipsService', () => {
     transaction.assistantshipApplication.updateMany.mockResolvedValue({
       count: 1,
     });
-    await service.register(input);
+    transaction.assistantship.create.mockResolvedValueOnce({
+      ...record,
+      tariffBasis: 'SCHEDULED_HOURLY',
+      tariffRateClp: new Prisma.Decimal(5000),
+      schedules: input.schedules,
+    });
+    await expect(service.register(input)).resolves.toMatchObject({
+      scheduleNotificationSent: true,
+      estimatedAmountClp: 165000,
+    });
     expect(
       transaction.assistantshipApplication.updateMany,
     ).toHaveBeenCalledWith({
@@ -610,7 +624,25 @@ describe('AssistantshipsService', () => {
       },
       data: { assistantshipId: record.id, studentId: input.studentId },
     });
-    expect(send).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: assistant.email,
+        subject: 'Horario de ayudantía confirmado',
+        text: expect.stringContaining(`lunes 08:10–09:40\n\nDesglose mensual del pago estimado (CLP)
+- agosto de 2026: $37.500
+- septiembre de 2026: $30.000
+- octubre de 2026: $30.000
+- noviembre de 2026: $37.500
+- diciembre de 2026: $30.000
+Total estimado: $165.000`),
+        html: expect.stringContaining('MARSYS'),
+      }),
+    );
+    expect(
+      transaction.assistantshipApplication.updateMany.mock
+        .invocationCallOrder[0],
+    ).toBeLessThan(send.mock.invocationCallOrder[0]);
   });
 
   it('rejects an assignment different from the one chosen for the application', async () => {
@@ -635,11 +667,16 @@ describe('AssistantshipsService', () => {
       assistantshipId: 'existing',
     });
     await expect(
-      service.register({ ...validInput(), applicationId: 'app' }),
+      service.register({
+        ...validInput(),
+        applicationId: 'app',
+        notifySchedule: true,
+      }),
     ).rejects.toMatchObject({
       response: { code: 'APPLICATION_UNAVAILABLE' },
     });
     expect(transaction.assistantship.create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('rejects a different student when the application already matches a record', async () => {

@@ -1,5 +1,21 @@
-import { ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import { Args, ID, Mutation, Query, Resolver } from '@nestjs/graphql';
+import {
+  ArgumentsHost,
+  Catch,
+  HttpException,
+  ParseUUIDPipe,
+  UseFilters,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  Args,
+  GqlArgumentsHost,
+  GqlExceptionFilter,
+  ID,
+  Mutation,
+  Query,
+  Resolver,
+} from '@nestjs/graphql';
+import { GraphQLError } from 'graphql';
 import { IsUUID } from 'class-validator';
 import { ArgsType, Field } from '@nestjs/graphql';
 import {
@@ -34,8 +50,40 @@ export class AssistantshipCareerArgs {
   @Field(() => ID) @IsUUID() careerId!: string;
 }
 
+@Catch(HttpException)
+class AssistantshipGqlExceptionFilter implements GqlExceptionFilter {
+  catch(exception: HttpException, host: ArgumentsHost): GraphQLError {
+    GqlArgumentsHost.create(host);
+    const status = exception.getStatus();
+    const response = exception.getResponse();
+    const record =
+      typeof response === 'object' && response !== null
+        ? (response as Record<string, unknown>)
+        : undefined;
+    const code =
+      typeof record?.code === 'string'
+        ? record.code
+        : status === 400
+          ? 'BAD_USER_INPUT'
+          : status === 403
+            ? 'ACCESS_DENIED'
+            : undefined;
+    const rawMessage = record?.message ?? exception.message;
+    const message = Array.isArray(rawMessage)
+      ? rawMessage.join(', ')
+      : String(rawMessage);
+    return new GraphQLError(message, {
+      extensions: {
+        ...(code ? { code } : {}),
+        status,
+      },
+    });
+  }
+}
+
 @Resolver()
 @UseGuards(AssistantshipsGuard)
+@UseFilters(AssistantshipGqlExceptionFilter)
 export class AssistantshipsResolver {
   constructor(private readonly service: AssistantshipsService) {}
 

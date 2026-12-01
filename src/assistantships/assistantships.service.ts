@@ -20,9 +20,11 @@ import {
 } from './assistantships.dto';
 import { SemesterBudgetsService } from '../semester-budgets/semester-budgets.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { assistantshipScheduleEmail } from './assistantship-schedule-email';
 import {
   estimateScheduledAssistantshipPayment,
   legacyAssistantshipAmount,
+  legacyAssistantshipMonths,
   usesScheduledAssistantshipTariff,
 } from './assistantship-payment-calculator';
 const include = {
@@ -50,6 +52,73 @@ type AssistantshipRecord = Prisma.AssistantshipGetPayload<{
   include: typeof include;
 }>;
 const isoDate = (date: Date) => date.toISOString().slice(0, 10);
+const paymentMonth = new Intl.DateTimeFormat('es-CL', {
+  month: 'long',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+const paymentCurrency = new Intl.NumberFormat('es-CL', {
+  style: 'currency',
+  currency: 'CLP',
+});
+
+function estimatedPaymentSummary(
+  record: AssistantshipRecord,
+  total: number | null,
+) {
+  const {
+    tariffBasis,
+    tariffRateClp,
+    weeklyHours,
+    startsOn,
+    endsOn,
+    semester,
+  } = record;
+  const payment = estimateScheduledAssistantshipPayment(
+    record,
+    semester.endsOn,
+  );
+  const months =
+    payment?.months.map(({ month, amountClp }) => ({
+      month,
+      amount: Number(amountClp),
+    })) ?? [];
+  if (
+    !usesScheduledAssistantshipTariff(tariffBasis) &&
+    tariffRateClp &&
+    weeklyHours
+  ) {
+    let previous = 0;
+    for (const { month, lastDay } of legacyAssistantshipMonths(
+      tariffRateClp,
+      weeklyHours,
+      startsOn,
+      endsOn ?? semester.endsOn,
+    )) {
+      const cumulative = legacyAssistantshipAmount(
+        tariffRateClp,
+        weeklyHours,
+        startsOn,
+        lastDay,
+      )
+        .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
+        .toNumber();
+      months.push({ month, amount: cumulative - previous });
+      previous = cumulative;
+    }
+  }
+  if (total === null || !months.length) {
+    return { paymentMonths: [], totalAmountLabel: null };
+  }
+
+  return {
+    paymentMonths: months.map(({ month, amount }) => ({
+      monthLabel: paymentMonth.format(new Date(`${month}-01`)),
+      amountLabel: paymentCurrency.format(amount),
+    })),
+    totalAmountLabel: paymentCurrency.format(total),
+  };
+}
 const invalid = (code: string, message: string): never => {
   throw new BadRequestException({ code, message });
 };
@@ -489,13 +558,13 @@ export class AssistantshipsService {
   async register(
     input: RegisterAssistantshipInput,
   ): Promise<AssistantshipView> {
-    const record = await this.save(input);
-    if (input.applicationId || !input.notifySchedule) return record;
+    const { record, view } = await this.save(input);
+    if (!input.notifySchedule) return view;
     if (
       !this.config.get<string>('RESEND_API_KEY') ||
       !this.config.get<string>('NOTIFICATIONS_FROM')
     )
-      return { ...record, scheduleNotificationSent: false };
+      return { ...view, scheduleNotificationSent: false };
 
     const dayNames = [
       'lunes',
@@ -508,39 +577,49 @@ export class AssistantshipsService {
     ];
     const hour = (minute: number) =>
       `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
-    const schedule = record.schedules.map(
-      ({ weekday, startsAtMinute, endsAtMinute, location }) =>
-        `- ${dayNames[weekday - 1]} ${hour(startsAtMinute)}–${hour(endsAtMinute)}${location ? ` · ${location}` : ''}`,
+    const schedules = record.schedules.map(
+      ({ weekday, startsAtMinute, endsAtMinute, location }) => ({
+        dayName: dayNames[weekday - 1],
+        timeRange: `${hour(startsAtMinute)}–${hour(endsAtMinute)}`,
+        location: location ?? null,
+      }),
     );
     const date = (value: string) =>
       new Intl.DateTimeFormat('es-CL', {
         dateStyle: 'long',
         timeZone: 'UTC',
       }).format(new Date(value));
+    const { paymentMonths, totalAmountLabel } = estimatedPaymentSummary(
+      record,
+      view.estimatedAmountClp,
+    );
     try {
-      await this.notifications.send({
-        to: record.assistantEmail,
-        subject: 'Horario de ayudantía confirmado',
-        text: [
-          `Se confirmó el horario de tu ayudantía de ${record.courseName} para el semestre ${record.semesterName}.`,
-          `Vigencia: ${date(record.startsOn)} al ${date(record.endsOn ?? input.endsOn)}.`,
-          '',
-          ...schedule,
-        ].join('\n'),
-      });
-      return { ...record, scheduleNotificationSent: true };
+      await this.notifications.send(
+        assistantshipScheduleEmail({
+          to: view.assistantEmail,
+          courseName: view.courseName,
+          semesterName: view.semesterName,
+          startsOnLabel: date(view.startsOn),
+          endsOnLabel: date(view.endsOn ?? input.endsOn),
+          schedules,
+          paymentMonths,
+          totalAmountLabel,
+        }),
+      );
+      return { ...view, scheduleNotificationSent: true };
     } catch {
       this.logger.warn(
         'No se pudo enviar el horario de la ayudantía registrada',
       );
-      return { ...record, scheduleNotificationSent: false };
+      return { ...view, scheduleNotificationSent: false };
     }
   }
   async update(
     id: string,
     input: RegisterAssistantshipInput,
   ): Promise<AssistantshipView> {
-    return this.save(input, id);
+    const { view } = await this.save(input, id);
+    return view;
   }
   private async resolveAcademicContext(
     transaction: Prisma.TransactionClient,
@@ -668,7 +747,7 @@ export class AssistantshipsService {
   private async save(
     input: RegisterAssistantshipInput,
     id?: string,
-  ): Promise<AssistantshipView> {
+  ): Promise<{ record: AssistantshipRecord; view: AssistantshipView }> {
     const date = (value: string) => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
         return invalid('INVALID_PERIOD', 'Usa fechas sin hora');
@@ -960,7 +1039,7 @@ export class AssistantshipsService {
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
       );
-      return this.view(record, this.today());
+      return { record, view: this.view(record, this.today()) };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if (error.code === 'P2002')
