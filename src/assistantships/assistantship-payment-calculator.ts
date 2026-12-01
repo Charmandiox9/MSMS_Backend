@@ -50,6 +50,33 @@ export function legacyAssistantshipAmount(
   return monthlyRateClp.mul(weeklyHours).mul(days).div(30);
 }
 
+export function* legacyAssistantshipMonths(
+  monthlyRateClp: Prisma.Decimal,
+  weeklyHours: Prisma.Decimal,
+  startsOn: Date,
+  endsOn: Date,
+) {
+  for (const cursor = new Date(startsOn); cursor <= endsOn;) {
+    const nextMonth = new Date(
+      Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1),
+    );
+    const lastDay = new Date(
+      Math.min(endsOn.getTime(), nextMonth.getTime() - MILLISECONDS_PER_DAY),
+    );
+    yield {
+      month: cursor.toISOString().slice(0, 7),
+      lastDay,
+      amountClp: legacyAssistantshipAmount(
+        monthlyRateClp,
+        weeklyHours,
+        cursor,
+        lastDay,
+      ),
+    };
+    cursor.setTime(nextMonth.getTime());
+  }
+}
+
 function utcDay(date: Date): Date {
   const day = new Date(date);
   day.setUTCHours(0, 0, 0, 0);
