@@ -11,6 +11,7 @@ import { calculateHourlyPayment } from '../academic/hourly-payment-calculator';
 import {
   estimateScheduledAssistantshipPayment,
   legacyAssistantshipAmount,
+  legacyAssistantshipMonths,
   usesScheduledAssistantshipTariff,
 } from '../assistantships/assistantship-payment-calculator';
 
@@ -47,8 +48,6 @@ const BUDGET_INCLUDE = {
     include: { recipientRoles: { include: { role: true } } },
   },
 };
-
-const MILLISECONDS_PER_DAY = 86_400_000;
 
 const assistantshipBudgetFields = {
   weeklyHours: true,
@@ -392,24 +391,14 @@ export class SemesterBudgetsService {
         unpricedAssistantships++;
         continue;
       }
-      const end = endsOn ?? semester.endsOn;
-      for (const cursor = new Date(startsOn); cursor <= end;) {
-        const nextMonth = new Date(
-          Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1),
-        );
-        const lastDay = new Date(
-          Math.min(end.getTime(), nextMonth.getTime() - MILLISECONDS_PER_DAY),
-        );
-        const amounts = monthAmounts(cursor.toISOString().slice(0, 7));
-        amounts.assistants = amounts.assistants.add(
-          legacyAssistantshipAmount(
-            tariffRateClp,
-            weeklyHours,
-            cursor,
-            lastDay,
-          ),
-        );
-        cursor.setTime(nextMonth.getTime());
+      for (const { month, amountClp } of legacyAssistantshipMonths(
+        tariffRateClp,
+        weeklyHours,
+        startsOn,
+        endsOn ?? semester.endsOn,
+      )) {
+        const amounts = monthAmounts(month);
+        amounts.assistants = amounts.assistants.add(amountClp);
       }
     }
 

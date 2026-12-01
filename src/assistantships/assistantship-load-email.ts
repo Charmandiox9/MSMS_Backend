@@ -1,4 +1,5 @@
 import type { NotificationMessage } from '../notifications/notifications.service';
+import { escapeHtml, renderMarsysEmail } from '../notifications/email-layout';
 import type { AssistantshipLoadRow } from './assistantship-load-preview';
 
 const money = new Intl.NumberFormat('es-CL', {
@@ -16,20 +17,6 @@ const month = new Intl.DateTimeFormat('es-CL', {
   year: 'numeric',
   timeZone: 'UTC',
 });
-
-const htmlEntities: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-const escapeHtml = (value: string) =>
-  value.replace(
-    /[&<>"']/g,
-    (character) => htmlEntities[character] ?? character,
-  );
 
 export function assistantshipLoadEmail(
   to: string,
@@ -75,17 +62,43 @@ export function assistantshipLoadEmail(
     '',
     conform,
   ].join('\n');
-  const html = [
-    `<h1>${escapeHtml(title)}</h1><p>${intro}</p>`,
-    ...rows.map(
-      (row) =>
-        `<h2>${escapeHtml(row.title)}</h2><p>${row.period}</p>` +
-        '<table><thead><tr><th scope="col">Mes</th><th scope="col">Horas programadas</th><th scope="col">Monto estimado</th></tr></thead>' +
-        `<tbody>${row.months.map((item) => `<tr><th scope="row">${item.label}</th><td>${item.hours}</td><td>${item.amount}</td></tr>`).join('')}</tbody></table>` +
-        `<p><strong>${row.total}</strong></p>`,
-    ),
-    `<p><strong>${total}</strong></p><p>${conform}</p>`,
-  ].join('');
+  const bodyHtml =
+    `<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#172b42">${escapeHtml(intro)}</p>` +
+    rows
+      .map(
+        (row) =>
+          `<div style="margin:0 0 18px;padding:16px;border:1px solid #d6e2ec;border-radius:10px;background:#ffffff">` +
+          `<h2 style="margin:0 0 4px;font-size:16px;color:#12334f">${escapeHtml(row.title)}</h2>` +
+          `<p style="margin:0 0 12px;font-size:13px;color:#51687e">Vigencia: ${escapeHtml(row.period)}</p>` +
+          `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;border:1px solid #e2ebf2;border-radius:8px;overflow:hidden">` +
+          `<thead><tr style="background:#f4f8fb">` +
+          `<th scope="col" style="padding:9px 10px;text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:#51687e;border-bottom:1px solid #d6e2ec">Mes</th>` +
+          `<th scope="col" style="padding:9px 10px;text-align:right;font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:#51687e;border-bottom:1px solid #d6e2ec">Horas programadas</th>` +
+          `<th scope="col" style="padding:9px 10px;text-align:right;font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:#51687e;border-bottom:1px solid #d6e2ec">Monto estimado</th>` +
+          `</tr></thead>` +
+          `<tbody>${row.months
+            .map(
+              (item) =>
+                `<tr>` +
+                `<th scope="row" style="padding:9px 10px;text-align:left;font-weight:500;font-size:13px;color:#172b42;border-bottom:1px solid #e2ebf2;text-transform:capitalize">${escapeHtml(item.label)}</th>` +
+                `<td style="padding:9px 10px;text-align:right;font-size:13px;color:#51687e;border-bottom:1px solid #e2ebf2;font-variant-numeric:tabular-nums">${escapeHtml(item.hours)} h</td>` +
+                `<td style="padding:9px 10px;text-align:right;font-size:13px;font-weight:600;color:#172b42;border-bottom:1px solid #e2ebf2;font-variant-numeric:tabular-nums">${escapeHtml(item.amount)}</td>` +
+                `</tr>`,
+            )
+            .join('')}</tbody></table>` +
+          `<p style="margin:10px 0 0;text-align:right;font-size:13px;font-weight:700;color:#12334f">${escapeHtml(row.total)}</p>` +
+          `</div>`,
+      )
+      .join('') +
+    `<div style="margin:18px 0 0;padding:14px 16px;border-radius:8px;background:#12334f;color:#ffffff;font-size:15px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums">${escapeHtml(total)}</div>`;
+
+  const html = renderMarsysEmail({
+    module: `Ayudantías · Semestre ${snapshot.semesterName}`,
+    badge: { label: 'Confirmación de carga', tone: 'navy' },
+    title,
+    bodyHtml,
+    callout: conform,
+  });
 
   return { to, subject: title, text, html, ...(replyTo ? { replyTo } : {}) };
 }
