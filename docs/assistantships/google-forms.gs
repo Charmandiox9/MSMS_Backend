@@ -31,6 +31,28 @@ function prepararFormularioVacio() {
   }
 }
 
+function configurarInduccionPostulaciones() {
+  const form = obtenerFormularioPostulaciones_();
+  const inductionTitle = '¿Realizaste el Programa de Inducción de Ayudantes?';
+  const sectionTitle = 'Certificado de inducción';
+  const uploadTitle = 'Certificado del Programa de Inducción de Ayudantes';
+  const items = form.getItems();
+  if (items.some((item) => [inductionTitle, sectionTitle].includes(item.getTitle())))
+    throw new Error('Ya existe una pregunta o sección de inducción. Revisa su configuración en Forms.');
+
+  const upload = items[items.length - 1];
+  if (!upload || upload.getTitle() !== uploadTitle || upload.getType() !== FormApp.ItemType.FILE_UPLOAD)
+    throw new Error('Agrega al final una pregunta de subida de archivos titulada «' + uploadTitle + '».');
+
+  const induction = form.addMultipleChoiceItem().setTitle(inductionTitle).setRequired(true);
+  const certificateSection = form.addPageBreakItem().setTitle(sectionTitle);
+  form.moveItem(upload, items.length + 1);
+  induction.setChoices([
+    induction.createChoice('Sí', certificateSection),
+    induction.createChoice('No', FormApp.PageNavigationType.SUBMIT),
+  ]);
+}
+
 function instalarTriggerPostulaciones() {
   const form = obtenerFormularioPostulaciones_();
   if (!form.collectsEmail()) throw new Error('Activa la recopilación de correo verificado en Forms.');

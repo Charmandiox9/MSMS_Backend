@@ -19,6 +19,12 @@ Usa un Google Form institucional con **Recopilar direcciones de correo electrón
 
 Usa un formulario vacío y ejecuta `prepararFormularioVacio` para crear las preguntas, o configura los títulos de la tabla en el formulario existente. Confirma el modo **Verificado** en la interfaz de Forms. El script obtiene el correo desde la respuesta, sin agregar una pregunta de correo editable.
 
+### Inducción y certificado
+
+1. En el editor de Forms, agrega al final una pregunta de tipo **Subir archivos** llamada **Certificado del Programa de Inducción de Ayudantes**. Márcala como **Obligatoria**, permite solo **Imagen** y **PDF**, y limita la carga a **1 archivo**. La pregunta de carga se crea desde el editor. [Tipos de pregunta de Google Forms](https://support.google.com/docs/answer/7322334)
+2. Copia la versión actualizada de [google-forms.gs](google-forms.gs) en Apps Script y ejecuta `configurarInduccionPostulaciones`. El script agrega **¿Realizaste el Programa de Inducción de Ayudantes?** y coloca la carga en la sección final **Certificado de inducción**. Con **Sí** se abre la sección y se exige el archivo. Con **No** se pasa directamente al envío.
+3. Prueba ambas opciones desde la vista del postulante. Comprueba que **Sí** exige adjuntar el certificado, que **No** permite enviar sin archivo y que ambas postulaciones llegan a MARSYS. La respuesta de inducción se consulta en **Respuestas** de Google Forms y el archivo se abre desde allí en Google Drive.
+
 ## Conexión
 
 1. Aplica la migración `20261119190000_add_assistantship_applications` en el entorno de destino y configura un secreto propio de esta integración en `ASSISTANTSHIP_FORMS_WEBHOOK_SECRET`. El backend debe estar disponible por HTTPS.
