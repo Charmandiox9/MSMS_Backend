@@ -45,17 +45,21 @@ const assignment = {
 describe('Postulaciones de ayudantía', () => {
   const app = {
     create: jest.fn(),
+    findFirst: jest.fn(),
     findUnique: jest.fn(),
     findMany: jest.fn(),
+    update: jest.fn(),
     updateMany: jest.fn(),
   };
   const student = { findUnique: jest.fn() };
   const teachingAssignment = { findUnique: jest.fn() };
+  const transact = jest.fn();
   const config = new ConfigService({
     ASSISTANTSHIP_FORMS_WEBHOOK_SECRET: 'forms-secret-test',
   });
   const prisma = {
     assistantshipApplication: app,
+    $transaction: transact,
     student,
     teachingAssignment,
   } as unknown as PrismaService;
@@ -129,6 +133,80 @@ describe('Postulaciones de ayudantía', () => {
     );
   });
 
+  it('stores a valid certificate and returns its Drive link in the guarded detail', async () => {
+    const fileId = 'drive_file-id';
+    const input = plainToInstance(AssistantshipApplicationSubmissionDto, {
+      ...form,
+      inductionCertificateFileId: fileId,
+    });
+    expect(await validate(input)).toEqual([]);
+    await controller.receive('forms-secret-test', input);
+    expect(app.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ inductionCertificateFileId: fileId }),
+      }),
+    );
+    app.findUnique.mockResolvedValueOnce({
+      id: 'app',
+      student: linked,
+      inductionCertificateFileId: fileId,
+    });
+    const detail = await controller.detail('app');
+    expect(detail.inductionCertificateUrl).toBe(
+      `https://drive.google.com/file/d/${fileId}/view`,
+    );
+    expect(detail).not.toHaveProperty('inductionCertificateFileId');
+    input.inductionCertificateFileId = 'https://unexpected.test/file';
+    expect(await validate(input)).toEqual([
+      expect.objectContaining({ property: 'inductionCertificateFileId' }),
+    ]);
+  });
+
+  it('recovers a missing certificate on retry and updates a linked assistantship', async () => {
+    const fileId = 'drive_file-id';
+    app.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('duplicate', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+    const assistantship = { update: jest.fn() };
+    const transaction = { assistantshipApplication: app, assistantship };
+    transact.mockImplementation(
+      (run: (client: typeof transaction) => Promise<unknown>) => run(transaction),
+    );
+    app.findFirst.mockResolvedValueOnce({
+      id: 'app',
+      assistantshipId: 'assistantship-1',
+    });
+
+    const retry = { ...form, inductionCertificateFileId: fileId };
+    await expect(service.receive(retry)).resolves.toEqual({
+      received: true,
+      duplicate: true,
+    });
+    expect(app.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          externalResponseId: form.externalResponseId,
+          inductionCertificateFileId: null,
+        },
+      }),
+    );
+    expect(app.update).toHaveBeenCalledWith({
+      where: { id: 'app' },
+      data: { inductionCertificateFileId: fileId },
+    });
+    expect(assistantship.update).toHaveBeenCalledWith({
+      where: { id: 'assistantship-1' },
+      data: { hasInductionCertificate: true },
+    });
+
+    app.findFirst.mockResolvedValueOnce(null);
+    await service.receive({ ...retry, inductionCertificateFileId: 'different-id' });
+    expect(app.update).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects an unrecognized assignment without creating the application', async () => {
     teachingAssignment.findUnique.mockResolvedValueOnce(null);
     await expect(
@@ -185,9 +263,13 @@ describe('Postulaciones de ayudantía', () => {
     ).toHaveLength(2);
   });
 
-  it('encrypts the response including the address, grade and note', () => {
+  it('encrypts the response including the certificate reference', () => {
     const codec = new PiiStorageCodec(testPiiCrypto());
-    const input = { ...form, reviewNote: 'Nota privada' };
+    const input = {
+      ...form,
+      reviewNote: 'Nota privada',
+      inductionCertificateFileId: 'drive_file-id',
+    };
     const encrypted = codec.write('AssistantshipApplication', input);
     expect(encrypted).toMatchObject({
       piiVersion: 1,
@@ -201,6 +283,7 @@ describe('Postulaciones de ayudantía', () => {
       'ppa',
       'motivation',
       'reviewNote',
+      'inductionCertificateFileId',
     ] as const)
       expect(encrypted).not.toHaveProperty(field, input[field]);
     expect(codec.read('AssistantshipApplication', encrypted)).toMatchObject(

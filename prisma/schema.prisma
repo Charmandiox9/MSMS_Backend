@@ -799,6 +799,7 @@ model Assistantship {
   startsOn             DateTime                @db.Date
   endsOn               DateTime?               @db.Date
   weeklyHours          Decimal?                @db.Decimal(5, 2)
+  hasInductionCertificate Boolean              @default(false)
   tariffId             String?
   tariffRateClp        Decimal?                @db.Decimal(12, 2)
   tariffBasis          AssistantshipTariffBasis @default(LEGACY_MONTHLY_WEEKLY_HOUR)
@@ -875,6 +876,7 @@ model AssistantshipApplication {
   subject                String
   motivation             String
   ppa                    String
+  inductionCertificateFileId String?
   submittedAt            DateTime
   semesterId             String?
   semester               AcademicSemester?                  @relation(fields: [semesterId], references: [id], onDelete: Restrict)
