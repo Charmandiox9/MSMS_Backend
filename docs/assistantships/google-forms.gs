@@ -8,6 +8,8 @@ const ASSISTANTSHIP_QUESTIONS = [
   ['motivation', 'Motivación', true],
   ['ppa', 'PPA', false],
 ];
+const INDUCTION_QUESTION_TITLE = '¿Realizaste el Programa de Inducción de Ayudantes?';
+const CERTIFICATE_QUESTION_TITLE = 'Certificado del Programa de Inducción de Ayudantes';
 
 function obtenerFormularioPostulaciones_() {
   const activeForm = FormApp.getActiveForm();
@@ -33,18 +35,16 @@ function prepararFormularioVacio() {
 
 function configurarInduccionPostulaciones() {
   const form = obtenerFormularioPostulaciones_();
-  const inductionTitle = '¿Realizaste el Programa de Inducción de Ayudantes?';
   const sectionTitle = 'Certificado de inducción';
-  const uploadTitle = 'Certificado del Programa de Inducción de Ayudantes';
   const items = form.getItems();
-  if (items.some((item) => [inductionTitle, sectionTitle].includes(item.getTitle())))
+  if (items.some((item) => [INDUCTION_QUESTION_TITLE, sectionTitle].includes(item.getTitle())))
     throw new Error('Ya existe una pregunta o sección de inducción. Revisa su configuración en Forms.');
 
   const upload = items[items.length - 1];
-  if (!upload || upload.getTitle() !== uploadTitle || upload.getType() !== FormApp.ItemType.FILE_UPLOAD)
-    throw new Error('Agrega al final una pregunta de subida de archivos titulada «' + uploadTitle + '».');
+  if (!upload || upload.getTitle() !== CERTIFICATE_QUESTION_TITLE || upload.getType() !== FormApp.ItemType.FILE_UPLOAD)
+    throw new Error('Agrega al final una pregunta de subida de archivos titulada «' + CERTIFICATE_QUESTION_TITLE + '».');
 
-  const induction = form.addMultipleChoiceItem().setTitle(inductionTitle).setRequired(true);
+  const induction = form.addMultipleChoiceItem().setTitle(INDUCTION_QUESTION_TITLE).setRequired(true);
   const certificateSection = form.addPageBreakItem().setTitle(sectionTitle);
   form.moveItem(upload, items.length + 1);
   induction.setChoices([
@@ -97,6 +97,12 @@ function entregarPostulacion_(form, response) {
     if (typeof answers[title] !== 'string' || !answers[title].trim())
       throw new Error('Falta la respuesta a ' + title + '. Revisa el título de la pregunta.');
     payload[field] = answers[title].trim();
+  }
+  if (answers[INDUCTION_QUESTION_TITLE] === 'Sí') {
+    const files = answers[CERTIFICATE_QUESTION_TITLE];
+    if (!Array.isArray(files) || files.length !== 1 || typeof files[0] !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(files[0]))
+      throw new Error('Se requiere un archivo de certificado de inducción. Revisa la pregunta de carga.');
+    payload.inductionCertificateFileId = files[0];
   }
   const result = UrlFetchApp.fetch(baseUrl + '/academic/assistantship-applications/inbox', {
     method: 'post',

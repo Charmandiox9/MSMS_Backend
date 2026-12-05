@@ -23,7 +23,11 @@ Usa un formulario vacío y ejecuta `prepararFormularioVacio` para crear las preg
 
 1. En el editor de Forms, agrega al final una pregunta de tipo **Subir archivos** llamada **Certificado del Programa de Inducción de Ayudantes**. Márcala como **Obligatoria**, permite solo **Imagen** y **PDF**, y limita la carga a **1 archivo**. La pregunta de carga se crea desde el editor. [Tipos de pregunta de Google Forms](https://support.google.com/docs/answer/7322334)
 2. Copia la versión actualizada de [google-forms.gs](google-forms.gs) en Apps Script y ejecuta `configurarInduccionPostulaciones`. El script agrega **¿Realizaste el Programa de Inducción de Ayudantes?** y coloca la carga en la sección final **Certificado de inducción**. Con **Sí** se abre la sección y se exige el archivo. Con **No** se pasa directamente al envío.
-3. Prueba ambas opciones desde la vista del postulante. Comprueba que **Sí** exige adjuntar el certificado, que **No** permite enviar sin archivo y que ambas postulaciones llegan a MARSYS. La respuesta de inducción se consulta en **Respuestas** de Google Forms y el archivo se abre desde allí en Google Drive.
+3. Prueba ambas opciones desde la vista del postulante. Comprueba que **Sí** exige adjuntar el certificado, que **No** permite enviar sin archivo y que ambas postulaciones llegan a MARSYS. La respuesta de inducción se consulta en **Respuestas** de Google Forms.
+
+En **Ayudantías → Postulaciones de ayudantía**, abre la postulación y selecciona **Ver certificado en Drive**. El archivo se abre en una pestaña nueva con la cuenta de Google que tiene permiso en Drive. La cuenta propietaria del formulario debe dar acceso de lectura a las cuentas institucionales que revisan postulaciones. Al completar el registro de una postulación aprobada, MARSYS guarda en la ayudantía si se adjuntó un certificado.
+
+Si el formulario ya tiene la pregunta de inducción, aplica primero la migración `20261205210000_add_assistantship_induction_certificate` y despliega la API actualizada. Después reemplaza el código de Apps Script y guarda el proyecto. Puedes seguir usando el activador instalado. Para recuperar un certificado de una respuesta recibida con el script anterior, usa `reenviarPostulacionPorId`. El reenvío agrega un certificado faltante, incluso si la ayudantía ya está registrada, y conserva la decisión y los datos de la postulación original.
 
 ## Conexión
 

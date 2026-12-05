@@ -581,69 +581,80 @@ describe('AssistantshipsService', () => {
     expect(transaction.student.update).not.toHaveBeenCalled();
   });
 
-  it('emails the schedule and monthly estimate after linking an approved application', async () => {
-    const input = {
-      ...validInput(),
-      applicationId: 'application-1',
-      notifySchedule: true,
-    };
-    transaction.assistantshipApplication.findUnique.mockResolvedValue({
-      id: input.applicationId,
-      status: 'APPROVED',
-      studentId: input.studentId,
-      assistantshipId: null,
-      semesterId: input.semesterId,
-      teachingAssignmentId: input.teachingAssignmentId,
-    });
-    transaction.assistantshipTariff.findFirst.mockResolvedValueOnce({
-      id: input.tariffId,
-      basis: 'SCHEDULED_HOURLY',
-      monthlyRateClp: new Prisma.Decimal(5000),
-      referenceMonthlyHours: null,
-    });
-    transaction.assistantshipApplication.updateMany.mockResolvedValue({
-      count: 1,
-    });
-    transaction.assistantship.create.mockResolvedValueOnce({
-      ...record,
-      tariffBasis: 'SCHEDULED_HOURLY',
-      tariffRateClp: new Prisma.Decimal(5000),
-      schedules: input.schedules,
-    });
-    await expect(service.register(input)).resolves.toMatchObject({
-      scheduleNotificationSent: true,
-      estimatedAmountClp: 165000,
-    });
-    expect(
-      transaction.assistantshipApplication.updateMany,
-    ).toHaveBeenCalledWith({
-      where: {
+  it.each([null, 'drive_file-id'])(
+    'records the presence of certificate %s and emails the schedule after linking an approved application',
+    async (inductionCertificateFileId) => {
+      const input = {
+        ...validInput(),
+        applicationId: 'application-1',
+        notifySchedule: true,
+      };
+      transaction.assistantshipApplication.findUnique.mockResolvedValue({
         id: input.applicationId,
         status: 'APPROVED',
+        studentId: input.studentId,
         assistantshipId: null,
-      },
-      data: { assistantshipId: record.id, studentId: input.studentId },
-    });
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: assistant.email,
-        subject: 'Horario de ayudantía confirmado',
-        text: expect.stringContaining(`lunes 08:10–09:40\n\nDesglose mensual del pago estimado (CLP)
+        inductionCertificateFileId,
+        semesterId: input.semesterId,
+        teachingAssignmentId: input.teachingAssignmentId,
+      });
+      transaction.assistantshipTariff.findFirst.mockResolvedValueOnce({
+        id: input.tariffId,
+        basis: 'SCHEDULED_HOURLY',
+        monthlyRateClp: new Prisma.Decimal(5000),
+        referenceMonthlyHours: null,
+      });
+      transaction.assistantshipApplication.updateMany.mockResolvedValue({
+        count: 1,
+      });
+      transaction.assistantship.create.mockResolvedValueOnce({
+        ...record,
+        tariffBasis: 'SCHEDULED_HOURLY',
+        tariffRateClp: new Prisma.Decimal(5000),
+        schedules: input.schedules,
+      });
+      await expect(service.register(input)).resolves.toMatchObject({
+        scheduleNotificationSent: true,
+        estimatedAmountClp: 165000,
+      });
+      expect(transaction.assistantship.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            hasInductionCertificate: Boolean(inductionCertificateFileId),
+          }),
+        }),
+      );
+      expect(
+        transaction.assistantshipApplication.updateMany,
+      ).toHaveBeenCalledWith({
+        where: {
+          id: input.applicationId,
+          status: 'APPROVED',
+          assistantshipId: null,
+        },
+        data: { assistantshipId: record.id, studentId: input.studentId },
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: assistant.email,
+          subject: 'Horario de ayudantía confirmado',
+          text: expect.stringContaining(`lunes 08:10–09:40\n\nDesglose mensual del pago estimado (CLP)
 - agosto de 2026: $37.500
 - septiembre de 2026: $30.000
 - octubre de 2026: $30.000
 - noviembre de 2026: $37.500
 - diciembre de 2026: $30.000
 Total estimado: $165.000`),
-        html: expect.stringContaining('MARSYS'),
-      }),
-    );
-    expect(
-      transaction.assistantshipApplication.updateMany.mock
-        .invocationCallOrder[0],
-    ).toBeLessThan(send.mock.invocationCallOrder[0]);
-  });
+          html: expect.stringContaining('MARSYS'),
+        }),
+      );
+      expect(
+        transaction.assistantshipApplication.updateMany.mock
+          .invocationCallOrder[0],
+      ).toBeLessThan(send.mock.invocationCallOrder[0]);
+    },
+  );
 
   it('rejects an assignment different from the one chosen for the application', async () => {
     const input = { ...validInput(), applicationId: 'application-1' };

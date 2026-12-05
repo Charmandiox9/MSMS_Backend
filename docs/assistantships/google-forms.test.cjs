@@ -71,3 +71,50 @@ test('Exige una pregunta de carga al final antes de modificar el formulario', ()
   assert.throws(mockForm(items), /subida de archivos/);
   assert.deepEqual(items, [text]);
 });
+
+function submitInduction(answer, files) {
+  const properties = {
+    MARSYS_API_BASE_URL: 'https://marsys.example.test/api',
+    ASSISTANTSHIP_FORMS_WEBHOOK_SECRET: 'test-secret',
+  };
+  const requests = [];
+  const context = {
+    PropertiesService: {
+      getScriptProperties: () => ({ getProperty: (key) => properties[key] }),
+    },
+    UrlFetchApp: {
+      fetch(url, { payload }) {
+        requests.push(JSON.parse(payload));
+        return { getResponseCode: () => 201 };
+      },
+    },
+  };
+  const titles = runInNewContext(`${script}\nASSISTANTSHIP_QUESTIONS`, context);
+  const answers = titles.map(([, title]) => [title, 'respuesta']);
+  if (answer) answers.push(['¿Realizaste el Programa de Inducción de Ayudantes?', answer]);
+  if (files) answers.push([uploadTitle, files]);
+  context.enviarPostulacion({
+    source: { getId: () => 'form' },
+    response: {
+      getId: () => 'response',
+      getRespondentEmail: () => 'student@example.test',
+      getTimestamp: () => new Date('2026-12-05T15:00:00.000Z'),
+      getItemResponses: () => answers.map(([title, value]) => ({
+        getItem: () => ({ getTitle: () => title }),
+        getResponse: () => value,
+      })),
+    },
+  });
+  assert.equal(requests.length, 1);
+  return requests[0];
+}
+
+test('Entrega el identificador del archivo cuando la respuesta es Sí', () => {
+  assert.equal(submitInduction('Sí', ['drive_file-id']).inductionCertificateFileId, 'drive_file-id');
+  assert.throws(() => submitInduction('Sí', []), /archivo de certificado/);
+});
+
+test('Conserva la entrega de respuestas No y formularios anteriores', () => {
+  assert.equal(submitInduction('No', ['drive_file-id']).inductionCertificateFileId, undefined);
+  assert.equal(submitInduction().inductionCertificateFileId, undefined);
+});
