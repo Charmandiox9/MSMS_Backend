@@ -815,6 +815,7 @@ export class AssistantshipsService {
                     assistantshipId: true,
                     studentId: true,
                     studentEmail: true,
+                    inductionCertificateFileId: true,
                     semesterId: true,
                     teachingAssignmentId: true,
                   },
@@ -1013,7 +1014,12 @@ export class AssistantshipsService {
               include,
             });
           const created = await transaction.assistantship.create({
-            data,
+            data: {
+              ...data,
+              hasInductionCertificate: Boolean(
+                application?.inductionCertificateFileId,
+              ),
+            },
             include,
           });
           if (application) {

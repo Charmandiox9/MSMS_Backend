@@ -46,6 +46,7 @@ const detailSelect = {
   address: true,
   motivation: true,
   ppa: true,
+  inductionCertificateFileId: true,
   reviewedAt: true,
   reviewNote: true,
   notification: true,
@@ -98,10 +99,42 @@ export class AssistantshipApplicationsService {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
-      )
+      ) {
+        if (response.inductionCertificateFileId)
+          await this.attachMissingCertificate(
+            response.externalResponseId,
+            response.inductionCertificateFileId,
+          );
         return { received: true, duplicate: true };
+      }
       throw error;
     }
+  }
+
+  private async attachMissingCertificate(
+    externalResponseId: string,
+    fileId: string,
+  ) {
+    await this.prisma.$transaction(
+      async (transaction) => {
+        const application = await transaction.assistantshipApplication.findFirst({
+          where: { externalResponseId, inductionCertificateFileId: null },
+          select: { id: true, assistantshipId: true },
+        });
+        if (!application) return;
+
+        await transaction.assistantshipApplication.update({
+          where: { id: application.id },
+          data: { inductionCertificateFileId: fileId },
+        });
+        if (application.assistantshipId)
+          await transaction.assistantship.update({
+            where: { id: application.assistantshipId },
+            data: { hasInductionCertificate: true },
+          });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
   }
 
   async list(
@@ -123,7 +156,14 @@ export class AssistantshipApplicationsService {
   }
 
   async detail(id: string) {
-    return presentApplication(await this.getDetail(id));
+    const { inductionCertificateFileId, ...application } =
+      await this.getDetail(id);
+    return {
+      ...presentApplication(application),
+      inductionCertificateUrl: inductionCertificateFileId
+        ? `https://drive.google.com/file/d/${encodeURIComponent(inductionCertificateFileId)}/view`
+        : null,
+    };
   }
 
   async assign(id: string, teachingAssignmentId: string) {

@@ -45,6 +45,10 @@ export class AssistantshipApplicationSubmissionDto {
   motivation!: string;
   @Transform(trim) @Matches(/^\d{1,3}(?:[.,]\d{1,2})?$/) ppa!: string;
   @IsDateString({ strict: true }) submittedAt!: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{1,255}$/)
+  inductionCertificateFileId?: string;
 }
 
 export class AssistantshipApplicationDecisionDto {

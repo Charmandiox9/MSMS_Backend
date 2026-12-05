@@ -110,6 +110,7 @@ export const piiPolicies: Readonly<Record<string, PiiPolicy>> = {
       'subject',
       'motivation',
       'ppa',
+      'inductionCertificateFileId',
       'reviewNote',
     ],
     lookups: { externalResponseId: 'externalResponseIdHash' },
