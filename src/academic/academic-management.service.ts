@@ -49,6 +49,34 @@ export class AcademicManagementService {
     return semester;
   }
 
+  private async assertNoScheduleConflicts(
+    tx: Prisma.TransactionClient,
+    semesterId: string,
+    assignments: Array<{ teacherId: string; nrcs: string[] }>,
+  ) {
+    const nrcs = [...new Set(assignments.flatMap(({ nrcs }) => nrcs))];
+    if (nrcs.length < 2) return;
+
+    const schedules = await tx.courseSchedule.findMany({
+      where: { semesterId, nrc: { in: nrcs } },
+      select: { nrc: true, day: true, block: true },
+    });
+    for (const assignment of assignments) {
+      const selectedNrcs = new Set(assignment.nrcs);
+      const occupiedSlots = new Map<string, string>();
+      for (const schedule of schedules) {
+        if (!selectedNrcs.has(schedule.nrc)) continue;
+        const slot = `${schedule.day}|${schedule.block}`;
+        const previousNrc = occupiedSlots.get(slot);
+        if (previousNrc && previousNrc !== schedule.nrc)
+          throw new ConflictException(
+            `El horario del docente se superpone entre los NRC ${previousNrc} y ${schedule.nrc}`,
+          );
+        occupiedSlots.set(slot, schedule.nrc);
+      }
+    }
+  }
+
   private async write<T>(
     operation: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
@@ -235,6 +263,9 @@ export class AcademicManagementService {
       );
     const where = { teacherId, semesterId: semester.id };
     const existing = await tx.teachingAssignment.findMany({ where });
+    await this.assertNoScheduleConflicts(tx, semester.id, [
+      { teacherId, nrcs: selected.map(({ nrc }) => nrc) },
+    ]);
     const removed = existing.filter(
       (item) =>
         !selected.some(
@@ -355,6 +386,29 @@ export class AcademicManagementService {
       });
       if (teachers.length !== input.teacherIds.length)
         throw new BadRequestException('Uno o más docentes no existen');
+      if (input.teacherIds.length) {
+        const otherAssignments = await tx.teachingAssignment.findMany({
+          where: {
+            semesterId: semester.id,
+            teacherId: { in: input.teacherIds },
+            nrc: { not: nrc },
+          },
+          select: { teacherId: true, nrc: true },
+        });
+        await this.assertNoScheduleConflicts(
+          tx,
+          semester.id,
+          input.teacherIds.map((teacherId) => ({
+            teacherId,
+            nrcs: [
+              nrc,
+              ...otherAssignments
+                .filter((assignment) => assignment.teacherId === teacherId)
+                .map((assignment) => assignment.nrc),
+            ],
+          })),
+        );
+      }
       const where = { semesterId: semester.id, courseId: course.courseId, nrc };
       const existing = await tx.teachingAssignment.findMany({ where });
       await this.removeAssignments(
