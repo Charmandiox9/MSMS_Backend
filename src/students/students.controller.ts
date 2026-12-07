@@ -11,6 +11,7 @@ import {
 import { Roles } from '../auth/decorators/roles.decorator';
 import {
   ImportStudentsDto,
+  ImportStudentsXlsxDto,
   ListStudentsDto,
   StudentCourseAttemptInputDto,
   StudentInputDto,
@@ -67,5 +68,9 @@ export class StudentsController {
   }
   @Post('import-csv') importCsv(@Body() input: ImportStudentsDto) {
     return this.service.importCsv(input);
+  }
+
+  @Post('import-xlsx') importXlsx(@Body() input: ImportStudentsXlsxDto) {
+    return this.service.importXlsx(input);
   }
 }

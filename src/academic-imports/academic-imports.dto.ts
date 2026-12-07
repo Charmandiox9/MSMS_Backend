@@ -2,15 +2,14 @@ import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
-  IsBase64,
   IsEmail,
-  IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
   ValidateNested,
 } from 'class-validator';
+import { Base64WorkbookDto } from '../common/dto/base64-workbook.dto';
 
 export class TeacherImportEmailDto {
   @Transform(({ value }: { value: unknown }) =>
@@ -30,13 +29,7 @@ export class TeacherImportEmailDto {
   email!: string;
 }
 
-export class WorkbookImportDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(18_000_000)
-  @IsBase64()
-  fileBase64!: string;
-
+export class WorkbookImportDto extends Base64WorkbookDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(500)

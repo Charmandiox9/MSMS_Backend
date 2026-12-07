@@ -7,6 +7,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { Prisma } from '@prisma/client';
+import ExcelJS from 'exceljs';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
@@ -15,6 +16,7 @@ import { StudentsService } from './students.service';
 import { StudentsController } from './students.controller';
 import {
   ImportStudentsDto,
+  ImportStudentsXlsxDto,
   ListStudentsDto,
   StudentInputDto,
 } from './students.dto';
@@ -370,6 +372,35 @@ describe('Módulo de estudiantes', () => {
       ).addedEnrollments,
     ).toBe(0);
   });
+  it('convierte el libro Excel y conserva el semestre al reutilizar la importación validada', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('Estudiantes');
+    worksheet.addRows([
+      ['nombre', 'correo', 'nrc'],
+      ['Ana Soto', 'ana@example.com', '10001'],
+    ]);
+    const fileBase64 = Buffer.from(await workbook.xlsx.writeBuffer()).toString(
+      'base64',
+    );
+    const importCsv = jest.spyOn(service, 'importCsv').mockResolvedValue({
+      importedStudents: 1,
+      createdStudents: 1,
+      addedEnrollments: 1,
+      semesterId,
+    });
+
+    await expect(
+      service.importXlsx({ fileBase64, semesterId }),
+    ).resolves.toMatchObject({
+      importedStudents: 1,
+      semesterId,
+    });
+    expect(importCsv).toHaveBeenCalledWith({
+      csv: '"nombre";"correo";"nrc"\n"Ana Soto";"ana@example.com";"10001"',
+      semesterId,
+    });
+    importCsv.mockRestore();
+  });
   it('importa nuevos estudiantes en bloque y actualiza solo nombres que cambian', async () => {
     prisma.student.findMany
       .mockResolvedValueOnce([])
@@ -562,8 +593,26 @@ describe('Módulo de estudiantes', () => {
         )
       ).length,
     ).toBeGreaterThan(0);
+    expect(
+      await validate(
+        plainToInstance(ImportStudentsXlsxDto, {
+          fileBase64: 'eA==',
+          semesterId,
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      (
+        await validate(
+          plainToInstance(ImportStudentsXlsxDto, {
+            fileBase64: 'not base64',
+            semesterId: 'old',
+          }),
+        )
+      ).length,
+    ).toBeGreaterThan(0);
   });
-  it.each(['create', 'update', 'importCsv'] as const)(
+  it.each(['create', 'update', 'importCsv', 'importXlsx'] as const)(
     'protege la operación %s por rol',
     (method) => {
       const guard = new RolesGuard(new Reflector());

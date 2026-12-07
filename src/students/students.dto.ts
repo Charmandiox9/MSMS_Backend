@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import { CourseAttemptOutcome } from '@prisma/client';
+import { Base64WorkbookDto } from '../common/dto/base64-workbook.dto';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -172,4 +173,10 @@ export class ListStudentsDto {
 export class ImportStudentsDto {
   @IsOptional() @IsUUID() semesterId?: string;
   @IsString() @IsNotEmpty() @MaxLength(2_000_000) csv!: string;
+}
+
+export class ImportStudentsXlsxDto extends Base64WorkbookDto {
+  @IsOptional()
+  @IsUUID()
+  semesterId?: string;
 }

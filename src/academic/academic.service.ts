@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { isEmail } from 'class-validator';
 import { AssistantshipState } from '../assistantships/assistantships.dto';
+import { workbookToCsv } from '../common/utils/workbook-to-csv';
 import { PrismaService } from '../prisma/prisma.service';
 import { findCurriculumCourseMatch } from './curriculum-course-match';
 import { ListTeachersQueryDto } from './list-teachers-query.dto';
@@ -709,6 +710,10 @@ export class AcademicService {
     }, IMPORT_TRANSACTION);
   }
 
+  async importTeacherRosterXlsx(fileBase64: string) {
+    return this.importTeacherRoster(await workbookToCsv(fileBase64));
+  }
+
   async listCourseSchedules() {
     const [courses, assistantships] = await Promise.all([
       this.prisma.courseSchedule.findMany({
@@ -839,6 +844,10 @@ export class AcademicService {
 
       return { semesterId: semester.id, importedRows: rows.length };
     }, IMPORT_TRANSACTION);
+  }
+
+  async importCourseSchedulesXlsx(fileBase64: string) {
+    return this.importCourseSchedules(await workbookToCsv(fileBase64));
   }
 
   private async resolveImportedCourse(
