@@ -204,6 +204,37 @@ describe('Academic reports', () => {
       select: { studentId: true, defenseDate: true },
     });
   });
+  it('sorts PDU cohorts by decrypted admission period after reading students', async () => {
+    prisma.student.findMany.mockResolvedValue([
+      {
+        id: 'student-2025',
+        admission: '202510',
+        careerId: 'career-1',
+        career: { id: 'career-1', name: 'Oceanografía' },
+        careerCurriculumVersion: null,
+        enrollments: [],
+      },
+      {
+        id: 'student-2024',
+        admission: '202410',
+        careerId: 'career-1',
+        career: { id: 'career-1', name: 'Oceanografía' },
+        careerCurriculumVersion: null,
+        enrollments: [],
+      },
+    ]);
+    prisma.titulationProcess.findMany.mockResolvedValue([]);
+
+    const report = await reports.data('pduIndicators');
+
+    expect(report.rows.map(({ admissionPeriod }) => admissionPeriod)).toEqual([
+      '202410',
+      '202510',
+    ]);
+    expect(prisma.student.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: { id: 'asc' } }),
+    );
+  });
   it('measures graduates against the recorded curriculum semester count', async () => {
     prisma.student.findMany.mockResolvedValue([
       {

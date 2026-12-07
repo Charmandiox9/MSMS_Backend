@@ -501,7 +501,7 @@ export class AcademicReportsService {
           'graduatesWithoutDefenseDate',
         ];
         const students = await this.prisma.student.findMany({
-          orderBy: [{ admission: 'asc' }, { id: 'asc' }],
+          orderBy: { id: 'asc' },
           select: {
             id: true,
             admission: true,
@@ -519,6 +519,11 @@ export class AcademicReportsService {
             },
           },
         });
+        students.sort(
+          (left, right) =>
+            (left.admission ?? '').localeCompare(right.admission ?? '') ||
+            left.id.localeCompare(right.id),
+        );
         const admissions = students.flatMap((student) => {
           const match = /^(\d{4})(10|20)$/.exec(student.admission ?? '');
           const career =
