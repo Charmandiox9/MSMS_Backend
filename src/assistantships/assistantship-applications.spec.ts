@@ -173,7 +173,8 @@ describe('Postulaciones de ayudantía', () => {
     const assistantship = { update: jest.fn() };
     const transaction = { assistantshipApplication: app, assistantship };
     transact.mockImplementation(
-      (run: (client: typeof transaction) => Promise<unknown>) => run(transaction),
+      (run: (client: typeof transaction) => Promise<unknown>) =>
+        run(transaction),
     );
     app.findFirst.mockResolvedValueOnce({
       id: 'app',
@@ -203,7 +204,10 @@ describe('Postulaciones de ayudantía', () => {
     });
 
     app.findFirst.mockResolvedValueOnce(null);
-    await service.receive({ ...retry, inductionCertificateFileId: 'different-id' });
+    await service.receive({
+      ...retry,
+      inductionCertificateFileId: 'different-id',
+    });
     expect(app.update).toHaveBeenCalledTimes(1);
   });
 

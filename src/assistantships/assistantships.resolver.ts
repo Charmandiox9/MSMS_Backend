@@ -70,8 +70,12 @@ class AssistantshipGqlExceptionFilter implements GqlExceptionFilter {
             : undefined;
     const rawMessage = record?.message ?? exception.message;
     const message = Array.isArray(rawMessage)
-      ? rawMessage.join(', ')
-      : String(rawMessage);
+      ? rawMessage
+          .filter((part): part is string => typeof part === 'string')
+          .join(', ')
+      : typeof rawMessage === 'string'
+        ? rawMessage
+        : exception.message;
     return new GraphQLError(message, {
       extensions: {
         ...(code ? { code } : {}),

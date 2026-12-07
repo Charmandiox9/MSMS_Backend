@@ -117,10 +117,11 @@ export class AssistantshipApplicationsService {
   ) {
     await this.prisma.$transaction(
       async (transaction) => {
-        const application = await transaction.assistantshipApplication.findFirst({
-          where: { externalResponseId, inductionCertificateFileId: null },
-          select: { id: true, assistantshipId: true },
-        });
+        const application =
+          await transaction.assistantshipApplication.findFirst({
+            where: { externalResponseId, inductionCertificateFileId: null },
+            select: { id: true, assistantshipId: true },
+          });
         if (!application) return;
 
         await transaction.assistantshipApplication.update({
