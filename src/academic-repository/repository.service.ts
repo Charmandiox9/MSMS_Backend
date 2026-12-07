@@ -191,15 +191,7 @@ export class RepositoryService {
       ...(query.researchId ? { researchId: query.researchId } : {}),
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.reportingYear ? { reportingYear: query.reportingYear } : {}),
-      ...(search
-        ? {
-            OR: [
-              { title: textFilter(search) },
-              { doi: textFilter(search) },
-              { journal: textFilter(search) },
-            ],
-          }
-        : {}),
+      ...(search ? await this.outputSearch(search) : {}),
     };
     const [total, items] = await this.prisma.$transaction([
       this.prisma.researchOutput.count({ where }),
@@ -227,6 +219,26 @@ export class RepositoryService {
     });
     if (!row) throw new NotFoundException('Resultado académico no encontrado');
     return row;
+  }
+
+  private async outputSearch(
+    search: string,
+  ): Promise<Prisma.ResearchOutputWhereInput> {
+    const authorIds = await this.prisma.findPiiIds(
+      'ResearchOutputAuthor',
+      search,
+      ['name'],
+    );
+    return {
+      OR: [
+        { title: textFilter(search) },
+        { doi: textFilter(search) },
+        { journal: textFilter(search) },
+        ...(authorIds.length
+          ? [{ authors: { some: { id: { in: authorIds } } } }]
+          : []),
+      ],
+    };
   }
 
   private outputData(input: ResearchOutputInputDto) {
@@ -421,6 +433,10 @@ export class RepositoryService {
         }),
         expectedUpdatedAt,
       );
+      if (await tx.researchOutputAttachment.count({ where: { outputId: id } }))
+        throw new ConflictException(
+          'Quita los respaldos documentales antes de eliminar el resultado',
+        );
       await tx.researchOutput.delete({
         where: { id, updatedAt: new Date(expectedUpdatedAt) },
       });

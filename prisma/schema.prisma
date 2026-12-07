@@ -200,6 +200,7 @@ model User {
   createdTitulations           TitulationProcess[]          @relation("TitulationCreatedBy")
   updatedTitulations           TitulationProcess[]          @relation("TitulationUpdatedBy")
   createdTitulationAttachments TitulationAttachment[]       @relation("TitulationAttachmentCreatedBy")
+  createdResearchOutputAttachments ResearchOutputAttachment[] @relation("ResearchOutputAttachmentCreatedBy")
   reviewedAssistantshipApplications AssistantshipApplication[]
   confirmedAssistantshipLoads  AssistantshipLoadConfirmation[]
 
@@ -1347,6 +1348,7 @@ model ResearchOutput {
   research                   Research?               @relation(fields: [researchId], references: [id], onDelete: Restrict)
   authors                    ResearchOutputAuthor[]
   projects                   ResearchOutputProject[]
+  attachments                ResearchOutputAttachment[]
   createdAt                  DateTime                @default(now())
   updatedAt                  DateTime                @updatedAt
 
@@ -1385,4 +1387,20 @@ model ResearchOutputProject {
 
   @@id([outputId, projectId])
   @@index([projectId])
+}
+
+model ResearchOutputAttachment {
+  id           String         @id @default(uuid())
+  outputId     String
+  storageKey   String         @unique
+  originalName String         @db.VarChar(255)
+  contentType  String         @db.VarChar(128)
+  size         Int
+  createdById  String?
+  output       ResearchOutput @relation(fields: [outputId], references: [id], onDelete: Restrict)
+  createdBy    User?          @relation("ResearchOutputAttachmentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime       @default(now())
+
+  @@index([outputId, createdAt])
+  @@index([createdById])
 }

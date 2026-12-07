@@ -21,9 +21,11 @@ import {
   ProjectInputDto,
   RepositoryQueryDto,
   ResearchInputDto,
+  ResearchOutputQueryDto,
   UpdateProjectDto,
   ResearchOutputInputDto,
 } from './repository.dto';
+import { ResearchOutputAttachmentsController } from './research-output-attachments.controller';
 
 const id = '22222222-2222-4222-8222-222222222222';
 const version = '2026-10-14T12:00:00.000Z';
@@ -52,10 +54,16 @@ describe('CRUD del repositorio académico', () => {
     delete: jest.fn(),
   });
   const prisma = {
+    findPiiIds: jest.fn().mockResolvedValue([]),
     department: delegate(),
     project: delegate(),
     research: delegate(),
     researchOutput: delegate(),
+    researchOutputAttachment: {
+      ...delegate(),
+      findFirst: jest.fn(),
+      deleteMany: jest.fn(),
+    },
     teacher: delegate(),
     student: delegate(),
     $transaction: jest.fn(),
@@ -95,6 +103,7 @@ describe('CRUD del repositorio académico', () => {
       updatedAt: new Date(version),
     });
     prisma.researchOutput.count.mockResolvedValue(1);
+    prisma.researchOutputAttachment.count.mockResolvedValue(0);
     prisma.researchOutput.findMany.mockResolvedValue([]);
     prisma.researchOutput.create.mockResolvedValue({
       id,
@@ -435,6 +444,32 @@ describe('CRUD del repositorio académico', () => {
     await outputs.remove(id, { expectedUpdatedAt: version });
     expect(prisma.researchOutput.delete).toHaveBeenCalled();
   });
+  it('requiere quitar los respaldos documentales antes de eliminar el resultado', async () => {
+    prisma.researchOutputAttachment.count.mockResolvedValue(1);
+
+    await expect(
+      outputs.remove(id, { expectedUpdatedAt: version }),
+    ).rejects.toThrow(ConflictException);
+
+    expect(prisma.researchOutput.delete).not.toHaveBeenCalled();
+  });
+  it('busca resultados académicos por el nombre PII de sus autores', async () => {
+    prisma.findPiiIds.mockResolvedValue(['author-id']);
+    const query = plainToInstance(ResearchOutputQueryDto, {
+      search: 'Ada Lovelace',
+    });
+
+    await outputs.list(query);
+
+    expect(prisma.findPiiIds).toHaveBeenCalledWith(
+      'ResearchOutputAuthor',
+      'Ada Lovelace',
+      ['name'],
+    );
+    expect(
+      prisma.researchOutput.findMany.mock.calls[0][0].where.OR,
+    ).toContainEqual({ authors: { some: { id: { in: ['author-id'] } } } });
+  });
   it('pagina y filtra proyectos y evita filtros de estado incompatibles en investigaciones', async () => {
     prisma.project.count.mockResolvedValue(11);
     prisma.project.findMany.mockResolvedValue([row]);
@@ -467,18 +502,20 @@ describe('CRUD del repositorio académico', () => {
     'permite todos los endpoints a %s y bloquea coordinación',
     (role) => {
       const guard = new RolesGuard(new Reflector());
-      for (const controller of [
-        ProjectsController,
-        ResearchController,
-        ResearchOutputsController,
-      ])
-        for (const method of [
-          'list',
-          'get',
-          'create',
-          'update',
-          'remove',
-        ] as const) {
+      const routes = [
+        [ProjectsController, ['list', 'get', 'create', 'update', 'remove']],
+        [ResearchController, ['list', 'get', 'create', 'update', 'remove']],
+        [
+          ResearchOutputsController,
+          ['list', 'get', 'create', 'update', 'remove'],
+        ],
+        [
+          ResearchOutputAttachmentsController,
+          ['list', 'upload', 'download', 'remove'],
+        ],
+      ] as const;
+      for (const [controller, methods] of routes)
+        for (const method of methods) {
           const context = (roles: string[]) =>
             ({
               getClass: () => controller,
