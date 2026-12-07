@@ -10,12 +10,14 @@ import { AssistantshipApplicationReportService } from './assistantship-applicati
 import { AssistantshipApplicationsService } from './assistantship-applications.service';
 import { AssistantshipLoadController } from './assistantship-load.controller';
 import { AssistantshipLoadService } from './assistantship-load.service';
+import { AssistantshipHistoryExportController } from './assistantship-history-export.controller';
 
 @Module({
   imports: [PrismaModule, SemesterBudgetsModule, NotificationsModule],
   controllers: [
     AssistantshipApplicationsController,
     AssistantshipLoadController,
+    AssistantshipHistoryExportController,
   ],
   providers: [
     AssistantshipsService,

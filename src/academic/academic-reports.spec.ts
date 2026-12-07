@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { ExecutionContext } from '@nestjs/common';
+import { ExecutionContext, StreamableFile } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { Prisma } from '@prisma/client';
@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AcademicReportsService } from './academic-reports.service';
 import {
   AcademicReportQuery,
+  AcademicReportExcelQuery,
   AcademicReportsController,
   AcademicReportsGuard,
 } from './academic-reports.controller';
@@ -23,6 +24,8 @@ describe('Academic reports', () => {
     research: { findMany: jest.fn(), count: jest.fn() },
     researchOutput: { findMany: jest.fn(), count: jest.fn() },
     hourlyTeachingContract: { findMany: jest.fn() },
+    student: { findMany: jest.fn() },
+    titulationProcess: { findMany: jest.fn() },
     user: { findFirst: jest.fn() },
   };
   let reports: AcademicReportsService;
@@ -134,6 +137,141 @@ describe('Academic reports', () => {
     });
     expect(prisma.assistantship.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { semesterId: 'past' } }),
+    );
+  });
+  it('calculates cohort retention and graduation indicators from linked records', async () => {
+    prisma.student.findMany.mockResolvedValue([
+      {
+        id: 'student-1',
+        admission: '202410',
+        careerId: 'career-1',
+        career: { id: 'career-1', name: 'Oceanografía' },
+        careerCurriculumVersion: null,
+        enrollments: [
+          { semester: { startsOn: new Date('2024-03-01T00:00:00Z') } },
+          { semester: { startsOn: new Date('2025-03-01T00:00:00Z') } },
+        ],
+      },
+      {
+        id: 'student-2',
+        admission: '202410',
+        careerId: 'career-1',
+        career: { id: 'career-1', name: 'Oceanografía' },
+        careerCurriculumVersion: null,
+        enrollments: [
+          { semester: { startsOn: new Date('2024-03-01T00:00:00Z') } },
+        ],
+      },
+    ]);
+    prisma.titulationProcess.findMany.mockResolvedValue([
+      { studentId: 'student-1', defenseDate: new Date('2026-05-15T00:00:00Z') },
+    ]);
+
+    const report = await reports.data('pduIndicators');
+
+    expect(report.columns).toEqual([
+      'career',
+      'admissionPeriod',
+      'admittedStudents',
+      'retainedNextYearStudents',
+      'retentionRatePercent',
+      'graduatedStudents',
+      'graduationRatePercent',
+      'averageAcademicYearsToGraduation',
+      'graduatesMeasuredForCurriculumDuration',
+      'graduatesWithinCurriculumDuration',
+      'graduationWithinCurriculumDurationPercent',
+      'graduatesWithoutDefenseDate',
+    ]);
+    expect(report.rows).toEqual([
+      {
+        career: 'Oceanografía',
+        admissionPeriod: '202410',
+        admittedStudents: 2,
+        retainedNextYearStudents: 1,
+        retentionRatePercent: 50,
+        graduatedStudents: 1,
+        graduationRatePercent: 50,
+        averageAcademicYearsToGraduation: 2,
+        graduatesMeasuredForCurriculumDuration: 0,
+        graduatesWithinCurriculumDuration: 0,
+        graduationWithinCurriculumDurationPercent: null,
+        graduatesWithoutDefenseDate: 0,
+      },
+    ]);
+    expect(prisma.titulationProcess.findMany).toHaveBeenCalledWith({
+      where: { outcome: 'GRADUATED', studentId: { not: null } },
+      select: { studentId: true, defenseDate: true },
+    });
+  });
+  it('measures graduates against the recorded curriculum semester count', async () => {
+    prisma.student.findMany.mockResolvedValue([
+      {
+        id: 'within-duration',
+        admission: '202410',
+        careerId: 'career-1',
+        career: { id: 'career-1', name: 'Oceanografía' },
+        careerCurriculumVersion: {
+          careerId: 'career-1',
+          career: { id: 'career-1', name: 'Oceanografía' },
+          courses: [{ termNumber: 8 }, { termNumber: 10 }],
+        },
+        enrollments: [],
+      },
+      {
+        id: 'outside-duration',
+        admission: '202410',
+        careerId: 'career-1',
+        career: { id: 'career-1', name: 'Oceanografía' },
+        careerCurriculumVersion: {
+          careerId: 'career-1',
+          career: { id: 'career-1', name: 'Oceanografía' },
+          courses: [{ termNumber: 4 }],
+        },
+        enrollments: [],
+      },
+    ]);
+    prisma.titulationProcess.findMany.mockResolvedValue([
+      {
+        studentId: 'within-duration',
+        defenseDate: new Date('2028-10-15T00:00:00Z'),
+      },
+      {
+        studentId: 'outside-duration',
+        defenseDate: new Date('2027-05-15T00:00:00Z'),
+      },
+    ]);
+
+    const report = await reports.data('pduIndicators');
+
+    expect(report.rows).toEqual([
+      expect.objectContaining({
+        admissionPeriod: '202410',
+        graduatesMeasuredForCurriculumDuration: 2,
+        graduatesWithinCurriculumDuration: 1,
+        graduationWithinCurriculumDurationPercent: 50,
+      }),
+    ]);
+  });
+  it('exports all filtered academic report rows as an Excel workbook', async () => {
+    prisma.teacher.findMany.mockResolvedValue([
+      {
+        name: 'Ana',
+        email: 'ana@example.test',
+        isActive: true,
+        assignments: [],
+      },
+    ]);
+    const query = plainToInstance(AcademicReportExcelQuery, {
+      dataset: 'teachers',
+      labels: '["Nombre","Correo","Estado","Asignaturas"]',
+    });
+    expect(validateSync(query)).toHaveLength(0);
+    const result = await controller.exportExcelReport(query);
+
+    expect(result).toBeInstanceOf(StreamableFile);
+    expect(prisma.teacher.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: {} }),
     );
   });
   it('exports assistantship NRC separately from course NRC and includes all schedules', async () => {
@@ -447,6 +585,7 @@ describe('Academic reports', () => {
   it.each([
     ['list', 'REPORTS_VIEW'],
     ['exportReport', 'REPORTS_EXPORT'],
+    ['exportExcelReport', 'REPORTS_EXPORT'],
   ])('checks the persistent permission for %s', async (name, permission) => {
     prisma.user.findFirst.mockResolvedValue({ id: 'user' });
     expect(await guard.canActivate(context(name))).toBe(true);

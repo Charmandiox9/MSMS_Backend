@@ -252,8 +252,10 @@ export class AssistantshipsService {
             : AssistantshipState.ACTIVE,
     };
   }
-  async list(filters: AssistantshipFilters) {
-    const today = this.today();
+  private async where(
+    filters: AssistantshipFilters,
+    today: Date,
+  ): Promise<Prisma.AssistantshipWhereInput> {
     const search = filters.search?.trim();
     const text = { contains: search, mode: 'insensitive' as const };
     const assistantIds = search
@@ -311,6 +313,12 @@ export class AssistantshipsService {
           }
         : {}),
     };
+    return where;
+  }
+
+  async list(filters: AssistantshipFilters) {
+    const today = this.today();
+    const where = await this.where(filters, today);
     const [total, assistants, semesters] = await Promise.all([
       this.prisma.assistantship.count({ where }),
       this.prisma.assistantship.groupBy({ by: ['assistantId'], where }),
@@ -341,6 +349,21 @@ export class AssistantshipsService {
       page,
       totalPages,
     };
+  }
+
+  async export(filters: AssistantshipFilters) {
+    const today = this.today();
+    const where = await this.where(filters, today);
+    const items = await this.prisma.assistantship.findMany({
+      where,
+      include,
+      orderBy: [
+        { semester: { startsOn: 'desc' } },
+        { startsOn: 'desc' },
+        { id: 'asc' },
+      ],
+    });
+    return items.map((record) => this.view(record, today));
   }
   async get(id: string): Promise<AssistantshipView> {
     const today = this.today();

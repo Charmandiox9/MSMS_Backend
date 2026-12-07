@@ -15,7 +15,8 @@ export type AcademicDataset =
   | 'projects'
   | 'research'
   | 'researchOutputs'
-  | 'hourlyContracts';
+  | 'hourlyContracts'
+  | 'pduIndicators';
 export type ReportRow = Record<string, string | number | null>;
 const time = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
@@ -484,6 +485,194 @@ export class AcademicReportsService {
           };
         });
         break;
+      case 'pduIndicators': {
+        columns = [
+          'career',
+          'admissionPeriod',
+          'admittedStudents',
+          'retainedNextYearStudents',
+          'retentionRatePercent',
+          'graduatedStudents',
+          'graduationRatePercent',
+          'averageAcademicYearsToGraduation',
+          'graduatesMeasuredForCurriculumDuration',
+          'graduatesWithinCurriculumDuration',
+          'graduationWithinCurriculumDurationPercent',
+          'graduatesWithoutDefenseDate',
+        ];
+        const students = await this.prisma.student.findMany({
+          orderBy: [{ admission: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            admission: true,
+            careerId: true,
+            career: { select: { id: true, name: true } },
+            careerCurriculumVersion: {
+              select: {
+                careerId: true,
+                career: { select: { id: true, name: true } },
+                courses: { select: { termNumber: true } },
+              },
+            },
+            enrollments: {
+              select: { semester: { select: { startsOn: true } } },
+            },
+          },
+        });
+        const admissions = students.flatMap((student) => {
+          const match = /^(\d{4})(10|20)$/.exec(student.admission ?? '');
+          const career =
+            student.career ?? student.careerCurriculumVersion?.career;
+          const careerId =
+            student.careerId ?? student.careerCurriculumVersion?.careerId;
+          if (!match || !career || !careerId) return [];
+          const curriculumTermCount =
+            student.careerCurriculumVersion?.courses.reduce(
+              (maximum, course) => Math.max(maximum, course.termNumber),
+              0,
+            ) ?? 0;
+          return [
+            {
+              studentId: student.id,
+              careerId,
+              careerName: career.name,
+              year: Number(match[1]),
+              term: match[2] === '10' ? 0 : 1,
+              admissionPeriod: student.admission!,
+              curriculumTermCount:
+                curriculumTermCount > 0 ? curriculumTermCount : null,
+              enrollmentYears: new Set(
+                student.enrollments.map(({ semester }) =>
+                  semester.startsOn.getUTCFullYear(),
+                ),
+              ),
+            },
+          ];
+        });
+        const observedEnrollmentYears = new Set(
+          admissions.flatMap(({ enrollmentYears }) => [...enrollmentYears]),
+        );
+        const graduateProcesses = await this.prisma.titulationProcess.findMany({
+          where: { outcome: 'GRADUATED', studentId: { not: null } },
+          select: { studentId: true, defenseDate: true },
+        });
+        const graduationDates = new Map<string, Date | null>();
+        for (const process of graduateProcesses) {
+          if (!process.studentId) continue;
+          const previous = graduationDates.get(process.studentId);
+          if (
+            process.defenseDate &&
+            (!previous || process.defenseDate < previous)
+          )
+            graduationDates.set(process.studentId, process.defenseDate);
+          else if (!graduationDates.has(process.studentId))
+            graduationDates.set(process.studentId, null);
+        }
+        const cohorts = new Map<
+          string,
+          {
+            careerName: string;
+            careerId: string;
+            admissionPeriod: string;
+            year: number;
+            term: number;
+            students: (typeof admissions)[number][];
+          }
+        >();
+        for (const admission of admissions) {
+          const key = `${admission.careerId}:${admission.admissionPeriod}`;
+          const cohort = cohorts.get(key) ?? {
+            careerName: admission.careerName,
+            careerId: admission.careerId,
+            admissionPeriod: admission.admissionPeriod,
+            year: admission.year,
+            term: admission.term,
+            students: [],
+          };
+          cohort.students.push(admission);
+          cohorts.set(key, cohort);
+        }
+        const percentage = (numerator: number, denominator: number) =>
+          Number(((numerator / denominator) * 100).toFixed(1));
+        rows = [...cohorts.values()]
+          .filter(({ year }) => !reportingYear || reportingYear === year)
+          .map((cohort) => {
+            const nextYearObserved = observedEnrollmentYears.has(
+              cohort.year + 1,
+            );
+            const retained = cohort.students.filter(({ enrollmentYears }) =>
+              enrollmentYears.has(cohort.year + 1),
+            ).length;
+            const graduated = cohort.students.filter(({ studentId }) =>
+              graduationDates.has(studentId),
+            );
+            const durations = graduated.flatMap((student) => {
+              const defenseDate = graduationDates.get(student.studentId);
+              if (!defenseDate) return [];
+              const defenseTerm = defenseDate.getUTCMonth() < 6 ? 0 : 1;
+              const semesters =
+                (defenseDate.getUTCFullYear() - student.year) * 2 +
+                defenseTerm -
+                student.term;
+              return semesters >= 0 ? [semesters / 2] : [];
+            });
+            const measuredGraduates = graduated.flatMap((student) => {
+              const defenseDate = graduationDates.get(student.studentId);
+              if (!defenseDate || !student.curriculumTermCount) return [];
+              const defenseTerm = defenseDate.getUTCMonth() < 6 ? 0 : 1;
+              const semesters =
+                (defenseDate.getUTCFullYear() - student.year) * 2 +
+                defenseTerm -
+                student.term;
+              return semesters >= 0
+                ? [
+                    {
+                      withinCurriculumDuration:
+                        semesters < student.curriculumTermCount,
+                    },
+                  ]
+                : [];
+            });
+            const graduatesWithinCurriculumDuration = measuredGraduates.filter(
+              ({ withinCurriculumDuration }) => withinCurriculumDuration,
+            ).length;
+            return {
+              career: cohort.careerName,
+              admissionPeriod: cohort.admissionPeriod,
+              admittedStudents: cohort.students.length,
+              retainedNextYearStudents: nextYearObserved ? retained : null,
+              retentionRatePercent: nextYearObserved
+                ? percentage(retained, cohort.students.length)
+                : null,
+              graduatedStudents: graduated.length,
+              graduationRatePercent: percentage(
+                graduated.length,
+                cohort.students.length,
+              ),
+              averageAcademicYearsToGraduation: durations.length
+                ? Number(
+                    (
+                      durations.reduce((total, value) => total + value, 0) /
+                      durations.length
+                    ).toFixed(2),
+                  )
+                : null,
+              graduatesMeasuredForCurriculumDuration: measuredGraduates.length,
+              graduatesWithinCurriculumDuration,
+              graduationWithinCurriculumDurationPercent:
+                measuredGraduates.length
+                  ? percentage(
+                      graduatesWithinCurriculumDuration,
+                      measuredGraduates.length,
+                    )
+                  : null,
+              graduatesWithoutDefenseDate: graduated.filter(
+                ({ studentId }) => !graduationDates.get(studentId),
+              ).length,
+            };
+          });
+        break;
+      }
     }
     const needle = ['projects', 'research', 'researchOutputs'].includes(dataset)
       ? undefined
