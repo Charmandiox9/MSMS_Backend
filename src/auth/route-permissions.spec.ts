@@ -24,6 +24,8 @@ import { UsersController } from '../users/users.controller';
 import { DataRightsController } from '../privacy-rights/data-rights.controller';
 import { TitulationsController } from '../titulations/titulations.controller';
 import { AuthController } from './auth.controller';
+import { OpenApiController } from '../openapi/openapi.controller';
+import { ResearchOutputAttachmentsController } from '../academic-repository/research-output-attachments.controller';
 import { IS_PUBLIC_KEY } from './decorators/public.decorator';
 import { ROLES_KEY } from './decorators/roles.decorator';
 
@@ -32,11 +34,13 @@ type Access = 'PUBLIC' | 'AUTHENTICATED' | string[];
 const controllers: Type[] = [
   ProjectsController,
   ResearchController,
+  ResearchOutputAttachmentsController,
   HourlyPaymentsController,
   StudentsController,
   CareersController,
   AcademicManagementController,
   AppController,
+  OpenApiController,
   AuthController,
   UsersController,
   DataRightsController,
@@ -109,6 +113,10 @@ describe('Matriz de permisos por endpoint', () => {
       'ResearchController.create': REPOSITORY,
       'ResearchController.update': REPOSITORY,
       'ResearchController.remove': REPOSITORY,
+      'ResearchOutputAttachmentsController.list': REPOSITORY,
+      'ResearchOutputAttachmentsController.upload': REPOSITORY,
+      'ResearchOutputAttachmentsController.download': REPOSITORY,
+      'ResearchOutputAttachmentsController.remove': REPOSITORY,
       'HourlyPaymentsController.catalog': REPOSITORY,
       'HourlyPaymentsController.teacherContracts': REPOSITORY,
       'HourlyPaymentsController.setRate': REPOSITORY,
@@ -159,6 +167,7 @@ describe('Matriz de permisos por endpoint', () => {
       'AcademicManagementController.createCourse': SECRETARY,
       'AcademicManagementController.setCourseTeachers': SECRETARY,
       'AppController.getHello': 'PUBLIC',
+      'OpenApiController.getDocument': 'AUTHENTICATED',
 
       'AuthController.googleAuth': 'PUBLIC',
       'AuthController.googleAuthRedirect': 'PUBLIC',
