@@ -28,6 +28,12 @@ Para una cohorte con 10 estudiantes admitidos, 7 con matrícula registrada duran
 
 Estas cifras son un ejemplo de fórmula, no datos de MARSYS.
 
+## Consulta y entrega preliminar
+
+En **Reportes académicos → Indicadores PDU de cohortes**, el analista puede conservar las descargas CSV y Excel y preparar una versión imprimible del informe. La salida incluye las filas del filtro vigente, la fecha de generación, los criterios de cálculo y las limitaciones; desde el diálogo del navegador se puede guardar como PDF.
+
+En **Gráficos e indicadores**, cada tarjeta permite descargar la gráfica como PNG de alta resolución (3×) o SVG vectorial. Estas gráficas describen los conjuntos académicos actualmente disponibles. No incluyen productividad de laboratorios porque MARSYS no cuenta con una estructura de datos de laboratorios para calcularla.
+
 ## Límites de interpretación
 
 La duración curricular registrada es una aproximación basada en los períodos que aparecen en la malla disponible; no certifica que la malla esté completa ni sustituye la definición institucional de titulación oportuna. El informe no compara resultados con metas PDU aprobadas. Los datos sin vínculo, admisión, fecha de defensa o malla asignada quedan fuera del cálculo correspondiente y deben revisarse antes de usar el informe para decisiones institucionales.
