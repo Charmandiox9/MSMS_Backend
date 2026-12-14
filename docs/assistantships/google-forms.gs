@@ -85,8 +85,9 @@ function entregarPostulacion_(form, response) {
   if (!response.getId() || !response.getRespondentEmail())
     throw new Error('Se requiere el ID de respuesta y el correo recopilado por Forms.');
 
+  const itemResponses = response.getItemResponses();
   const answers = Object.fromEntries(
-    response.getItemResponses().map((item) => [item.getItem().getTitle().trim(), item.getResponse()])
+    itemResponses.map((item) => [item.getItem().getTitle().trim(), item.getResponse()])
   );
   const payload = {
     externalResponseId: form.getId() + ':' + response.getId(),
@@ -102,7 +103,10 @@ function entregarPostulacion_(form, response) {
     ? answers[INDUCTION_QUESTION_TITLE].trim().toLowerCase()
     : '';
   if (inductionAnswer === 'sí' || inductionAnswer === 'si') {
-    const files = answers[CERTIFICATE_QUESTION_TITLE];
+    const uploadItem = itemResponses.find(
+      (item) => item.getItem().getType() === FormApp.ItemType.FILE_UPLOAD
+    );
+    const files = answers[CERTIFICATE_QUESTION_TITLE] ?? (uploadItem ? uploadItem.getResponse() : undefined);
     if (!Array.isArray(files) || files.length !== 1 || typeof files[0] !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(files[0]))
       throw new Error('Se requiere un archivo de certificado de inducción. Revisa la pregunta de carga.');
     payload.inductionCertificateFileId = files[0];
