@@ -878,6 +878,8 @@ model AssistantshipApplication {
   motivation             String
   ppa                    String
   inductionCertificateFileId String?
+  inductionCertificateKey    String?
+  inductionCertificateContentType String?
   submittedAt            DateTime
   semesterId             String?
   semester               AcademicSemester?                  @relation(fields: [semesterId], references: [id], onDelete: Restrict)

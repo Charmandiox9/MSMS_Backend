@@ -3,9 +3,17 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { Prisma, type AssistantshipApplicationStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { isEvidencePreviewType } from '../storage/evidence-response';
+import { StorageService } from '../storage/storage.service';
+
+export enum CertificateAccessMode {
+  PREVIEW = 'PREVIEW',
+  DOWNLOAD = 'DOWNLOAD',
+}
 import {
   applicationAssignmentSelect,
   presentApplicationAssignment,
@@ -47,6 +55,8 @@ const detailSelect = {
   motivation: true,
   ppa: true,
   inductionCertificateFileId: true,
+  inductionCertificateKey: true,
+  inductionCertificateContentType: true,
   reviewedAt: true,
   reviewNote: true,
   notification: true,
@@ -68,11 +78,20 @@ function presentApplication<
 
 @Injectable()
 export class AssistantshipApplicationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
 
   async receive(input: AssistantshipApplicationSubmissionDto) {
     const { teachingAssignmentId, ...response } = input;
     const studentEmail = response.studentEmail.trim().toLowerCase();
+    const inductionCertificateContentType = response.inductionCertificateKey
+      ? await this.storage.requireFormsEvidence(
+          response.externalResponseId,
+          response.inductionCertificateKey,
+        )
+      : undefined;
     const [student, assignment] = await Promise.all([
       this.prisma.student.findUnique({
         where: { email: studentEmail },
@@ -84,6 +103,9 @@ export class AssistantshipApplicationsService {
       await this.prisma.assistantshipApplication.create({
         data: {
           ...response,
+          ...(inductionCertificateContentType && {
+            inductionCertificateContentType,
+          }),
           studentEmail,
           submittedAt: new Date(response.submittedAt),
           studentId: student?.id,
@@ -100,11 +122,12 @@ export class AssistantshipApplicationsService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        if (response.inductionCertificateFileId)
-          await this.attachMissingCertificate(
-            response.externalResponseId,
-            response.inductionCertificateFileId,
-          );
+        if (response.inductionCertificateKey || response.inductionCertificateFileId)
+          await this.attachMissingCertificate(response.externalResponseId, {
+            fileId: response.inductionCertificateFileId,
+            key: response.inductionCertificateKey,
+            contentType: inductionCertificateContentType,
+          });
         return { received: true, duplicate: true };
       }
       throw error;
@@ -113,20 +136,32 @@ export class AssistantshipApplicationsService {
 
   private async attachMissingCertificate(
     externalResponseId: string,
-    fileId: string,
+    certificate: { fileId?: string; key?: string; contentType?: string },
   ) {
     await this.prisma.$transaction(
       async (transaction) => {
         const application =
           await transaction.assistantshipApplication.findFirst({
-            where: { externalResponseId, inductionCertificateFileId: null },
+            where: {
+              externalResponseId,
+              inductionCertificateKey: null,
+              inductionCertificateFileId: null,
+            },
             select: { id: true, assistantshipId: true },
           });
         if (!application) return;
 
         await transaction.assistantshipApplication.update({
           where: { id: application.id },
-          data: { inductionCertificateFileId: fileId },
+          data: {
+            ...(certificate.fileId && {
+              inductionCertificateFileId: certificate.fileId,
+            }),
+            ...(certificate.key && {
+              inductionCertificateKey: certificate.key,
+              inductionCertificateContentType: certificate.contentType ?? null,
+            }),
+          },
         });
         if (application.assistantshipId)
           await transaction.assistantship.update({
@@ -157,14 +192,54 @@ export class AssistantshipApplicationsService {
   }
 
   async detail(id: string) {
-    const { inductionCertificateFileId, ...application } =
-      await this.getDetail(id);
+    const {
+      inductionCertificateFileId,
+      inductionCertificateKey,
+      inductionCertificateContentType,
+      ...application
+    } = await this.getDetail(id);
     return {
       ...presentApplication(application),
-      inductionCertificateUrl: inductionCertificateFileId
-        ? `https://drive.google.com/file/d/${encodeURIComponent(inductionCertificateFileId)}/view`
-        : null,
+      inductionCertificateStored: Boolean(inductionCertificateKey),
+      inductionCertificateContentType: inductionCertificateContentType ?? null,
+      inductionCertificateUrl:
+        !inductionCertificateKey && inductionCertificateFileId
+          ? `https://drive.google.com/file/d/${encodeURIComponent(inductionCertificateFileId)}/view`
+          : null,
     };
+  }
+
+  async getCertificateUrl(
+    id: string,
+    mode: CertificateAccessMode = CertificateAccessMode.DOWNLOAD,
+  ) {
+    const application = await this.prisma.assistantshipApplication.findUnique({
+      where: { id },
+      select: {
+        inductionCertificateKey: true,
+        inductionCertificateContentType: true,
+      },
+    });
+    if (!application) throw new NotFoundException('La postulación no existe');
+    if (!application.inductionCertificateKey)
+      throw new NotFoundException('La postulación no tiene certificado almacenado');
+
+    if (mode === CertificateAccessMode.PREVIEW) {
+      const contentType = application.inductionCertificateContentType;
+      if (!isEvidencePreviewType(contentType)) {
+        throw new UnsupportedMediaTypeException(
+          'Este formato solo se puede descargar',
+        );
+      }
+      return this.storage.createPresignedDownload(
+        application.inductionCertificateKey,
+        contentType,
+      );
+    }
+
+    return this.storage.createPresignedDownload(
+      application.inductionCertificateKey,
+    );
   }
 
   async assign(id: string, teachingAssignmentId: string) {

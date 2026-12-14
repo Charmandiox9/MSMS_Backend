@@ -80,17 +80,19 @@ function entregarPostulacion_(form, response) {
   const properties = PropertiesService.getScriptProperties();
   const baseUrl = (properties.getProperty('MARSYS_API_BASE_URL') || '').trim().replace(/\/+$/, '');
   const secret = (properties.getProperty('ASSISTANTSHIP_FORMS_WEBHOOK_SECRET') || '').trim();
+  const uploadSecret = (properties.getProperty('GOOGLE_FORMS_UPLOAD_SECRET') || '').trim();
   if (!baseUrl.startsWith('https://') || !secret)
     throw new Error('Configura la URL HTTPS y el secreto de postulaciones.');
   if (!response.getId() || !response.getRespondentEmail())
     throw new Error('Se requiere el ID de respuesta y el correo recopilado por Forms.');
 
+  const externalResponseId = form.getId() + ':' + response.getId();
   const itemResponses = response.getItemResponses();
   const answers = Object.fromEntries(
     itemResponses.map((item) => [item.getItem().getTitle().trim(), item.getResponse()])
   );
   const payload = {
-    externalResponseId: form.getId() + ':' + response.getId(),
+    externalResponseId: externalResponseId,
     studentEmail: response.getRespondentEmail(),
     submittedAt: response.getTimestamp().toISOString(),
   };
@@ -109,7 +111,9 @@ function entregarPostulacion_(form, response) {
     const files = answers[CERTIFICATE_QUESTION_TITLE] ?? (uploadItem ? uploadItem.getResponse() : undefined);
     if (!Array.isArray(files) || files.length !== 1 || typeof files[0] !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(files[0]))
       throw new Error('Se requiere un archivo de certificado de inducción. Revisa la pregunta de carga.');
-    payload.inductionCertificateFileId = files[0];
+    if (!uploadSecret)
+      throw new Error('Configura GOOGLE_FORMS_UPLOAD_SECRET para subir certificados al almacenamiento del sistema.');
+    payload.inductionCertificateKey = subirCertificado_(baseUrl, uploadSecret, externalResponseId, files[0]);
   }
   const result = UrlFetchApp.fetch(baseUrl + '/academic/assistantship-applications/inbox', {
     method: 'post',
@@ -122,4 +126,43 @@ function entregarPostulacion_(form, response) {
   const status = result.getResponseCode();
   if (status < 200 || status >= 300)
     throw new Error('MARSYS rechazó la entrega con estado HTTP ' + status + '.');
+}
+
+function subirCertificado_(baseUrl, uploadSecret, externalResponseId, fileId) {
+  const file = DriveApp.getFileById(fileId);
+  const blob = file.getBlob();
+  const rawType = (blob.getContentType() || '').toLowerCase();
+  const contentType = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
+  if (!['application/pdf', 'image/jpeg', 'image/png'].includes(contentType))
+    throw new Error('El certificado debe ser PDF, JPG o PNG (recibido: ' + rawType + ').');
+
+  const grantResponse = UrlFetchApp.fetch(baseUrl + '/storage/presigned-upload/forms', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-marsys-forms-secret': uploadSecret },
+    payload: JSON.stringify({
+      fileName: file.getName() || 'certificado-induccion',
+      contentType: contentType,
+      externalResponseId: externalResponseId,
+    }),
+    followRedirects: false,
+    muteHttpExceptions: true,
+  });
+  const grantStatus = grantResponse.getResponseCode();
+  if (grantStatus < 200 || grantStatus >= 300)
+    throw new Error('MARSYS rechazó la autorización de subida (' + grantStatus + ').');
+
+  const grant = JSON.parse(grantResponse.getContentText());
+  const uploadResponse = UrlFetchApp.fetch(grant.uploadUrl, {
+    method: 'put',
+    contentType: contentType,
+    payload: blob.getBytes(),
+    followRedirects: false,
+    muteHttpExceptions: true,
+  });
+  const uploadStatus = uploadResponse.getResponseCode();
+  if (uploadStatus < 200 || uploadStatus >= 300)
+    throw new Error('Falló la subida del certificado al almacenamiento (' + uploadStatus + ').');
+
+  return grant.key;
 }

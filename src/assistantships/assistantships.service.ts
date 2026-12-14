@@ -839,6 +839,7 @@ export class AssistantshipsService {
                     studentId: true,
                     studentEmail: true,
                     inductionCertificateFileId: true,
+                    inductionCertificateKey: true,
                     semesterId: true,
                     teachingAssignmentId: true,
                   },
@@ -1040,7 +1041,8 @@ export class AssistantshipsService {
             data: {
               ...data,
               hasInductionCertificate: Boolean(
-                application?.inductionCertificateFileId,
+                application?.inductionCertificateKey ||
+                  application?.inductionCertificateFileId,
               ),
             },
             include,
