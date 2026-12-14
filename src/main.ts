@@ -6,9 +6,9 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { isSessionMutationAllowed } from './common/http-security';
 import { createApplicationValidationPipe } from './common/application-validation';
 
-// Las importaciones envían el CSV completo como texto dentro del JSON. Solo esas
-// rutas aceptan cuerpos grandes; el resto mantiene el límite por defecto (100 KB)
-// porque el cuerpo se lee antes de validar la sesión.
+// Las importaciones envían CSV como texto o libros Excel como base64 dentro del
+// JSON. Solo esas rutas aceptan cuerpos grandes; el resto mantiene el límite
+// por defecto (100 KB) porque el cuerpo se lee antes de validar la sesión.
 const CSV_IMPORT_ROUTES = [
   '/api/academic/teachers/import-csv',
   '/api/academic/teachers/import-roster',
@@ -21,6 +21,9 @@ const EXCEL_IMPORT_ROUTES = [
   '/api/academic/imports/research/commit',
   '/api/academic/imports/hourly/preview',
   '/api/academic/imports/hourly/commit',
+  '/api/academic/teachers/import-roster-xlsx',
+  '/api/academic/courses/import-xlsx',
+  '/api/academic/students/import-xlsx',
 ];
 const CSV_IMPORT_BODY_LIMIT = '100mb';
 

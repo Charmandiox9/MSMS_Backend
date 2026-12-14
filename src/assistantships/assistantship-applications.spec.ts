@@ -17,8 +17,12 @@ import {
   AssistantshipApplicationDecisionDto,
   AssistantshipApplicationSubmissionDto,
 } from './assistantship-applications.dto';
-import { AssistantshipApplicationsService } from './assistantship-applications.service';
+import {
+  AssistantshipApplicationsService,
+  CertificateAccessMode,
+} from './assistantship-applications.service';
 import { AssistantshipsGuard } from './assistantships.guard';
+import type { StorageService } from '../storage/storage.service';
 
 const form = {
   externalResponseId: 'form:response',
@@ -63,7 +67,16 @@ describe('Postulaciones de ayudantía', () => {
     student,
     teachingAssignment,
   } as unknown as PrismaService;
-  const service = new AssistantshipApplicationsService(prisma);
+  const storage = {
+    requireFormsEvidence: jest.fn().mockResolvedValue('application/pdf'),
+    createPresignedDownload: jest
+      .fn()
+      .mockResolvedValue({ downloadUrl: 'https://storage.example/cert.pdf', expiresIn: 300 }),
+  };
+  const service = new AssistantshipApplicationsService(
+    prisma,
+    storage as unknown as StorageService,
+  );
   const controller = new AssistantshipApplicationsController(
     service,
     config,
@@ -173,7 +186,8 @@ describe('Postulaciones de ayudantía', () => {
     const assistantship = { update: jest.fn() };
     const transaction = { assistantshipApplication: app, assistantship };
     transact.mockImplementation(
-      (run: (client: typeof transaction) => Promise<unknown>) => run(transaction),
+      (run: (client: typeof transaction) => Promise<unknown>) =>
+        run(transaction),
     );
     app.findFirst.mockResolvedValueOnce({
       id: 'app',
@@ -189,6 +203,7 @@ describe('Postulaciones de ayudantía', () => {
       expect.objectContaining({
         where: {
           externalResponseId: form.externalResponseId,
+          inductionCertificateKey: null,
           inductionCertificateFileId: null,
         },
       }),
@@ -203,8 +218,56 @@ describe('Postulaciones de ayudantía', () => {
     });
 
     app.findFirst.mockResolvedValueOnce(null);
-    await service.receive({ ...retry, inductionCertificateFileId: 'different-id' });
+    await service.receive({
+      ...retry,
+      inductionCertificateFileId: 'different-id',
+    });
     expect(app.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('verifies and stores an S3/R2 induction certificate key and generates preview/download URLs', async () => {
+    student.findUnique.mockResolvedValueOnce(linked);
+    app.create.mockResolvedValueOnce({ id: 'app-s3' });
+    storage.requireFormsEvidence.mockResolvedValueOnce('image/png');
+
+    await expect(
+      service.receive({
+        ...form,
+        inductionCertificateKey: 'uploads/cert.png',
+      }),
+    ).resolves.toEqual({ received: true, duplicate: false });
+
+    expect(storage.requireFormsEvidence).toHaveBeenCalledWith(
+      form.externalResponseId,
+      'uploads/cert.png',
+    );
+    expect(app.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          inductionCertificateKey: 'uploads/cert.png',
+          inductionCertificateContentType: 'image/png',
+        }),
+      }),
+    );
+
+    app.findUnique.mockResolvedValueOnce({
+      inductionCertificateKey: 'uploads/cert.png',
+      inductionCertificateContentType: 'image/png',
+    });
+    storage.createPresignedDownload.mockResolvedValueOnce({
+      downloadUrl: 'https://storage.example/cert.pdf',
+      expiresIn: 300,
+    });
+    await expect(
+      controller.certificateUrl('f0123456-8e0a-4490-abc9-a19eb0d8edd1', CertificateAccessMode.PREVIEW),
+    ).resolves.toEqual({
+      downloadUrl: 'https://storage.example/cert.pdf',
+      expiresIn: 300,
+    });
+    expect(storage.createPresignedDownload).toHaveBeenCalledWith(
+      'uploads/cert.png',
+      'image/png',
+    );
   });
 
   it('rejects an unrecognized assignment without creating the application', async () => {

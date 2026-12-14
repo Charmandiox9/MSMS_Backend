@@ -29,6 +29,7 @@ export class AcademicReportQuery {
     'research',
     'researchOutputs',
     'hourlyContracts',
+    'pduIndicators',
   ])
   dataset: AcademicDataset = 'assistantships';
   @Field(() => ID, { nullable: true })

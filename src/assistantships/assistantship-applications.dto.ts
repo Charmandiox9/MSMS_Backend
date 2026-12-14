@@ -49,6 +49,12 @@ export class AssistantshipApplicationSubmissionDto {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{1,255}$/)
   inductionCertificateFileId?: string;
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(512)
+  inductionCertificateKey?: string;
 }
 
 export class AssistantshipApplicationDecisionDto {

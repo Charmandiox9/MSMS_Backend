@@ -1,67 +1,79 @@
 pipeline {
     agent any
 
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
     environment {
-        // Nombre de la imagen que generaremos
-        IMAGE_NAME = 'msms-backend'
-        // Puedes configurar la URL de tu registro Docker (Nexus, Docker Hub, ECR, etc.)
-        REGISTRY = 'tu-registro-docker.com' 
+        IMAGE_NAME = 'marsys-backend'
     }
 
     stages {
         stage('Checkout') {
             steps {
-                // Descarga el código del repositorio
                 checkout scm
             }
         }
 
-        stage('Install & Test') {
+        stage('Install dependencies') {
             steps {
-                sh 'corepack pnpm install --frozen-lockfile'
-                sh 'corepack pnpm exec prisma generate'
-                sh 'corepack pnpm test'
+                sh '''
+                    set -eu
+                    corepack enable
+                    corepack prepare pnpm@10.31.0 --activate
+                    pnpm install --frozen-lockfile
+                '''
             }
         }
 
-        stage('Build Image (Podman)') {
+        stage('Generate Prisma client') {
             steps {
-                // Usando podman en lugar de docker
-                sh 'podman build -t ${IMAGE_NAME}:${env.BUILD_ID} .'
-                sh 'podman tag ${IMAGE_NAME}:${env.BUILD_ID} ${IMAGE_NAME}:latest'
+                sh 'pnpm exec prisma generate'
             }
         }
 
-        /* 
-        // Descomenta este bloque cuando tengas el registro listo para subir la imagen
-        stage('Push Image') {
+        stage('Lint') {
             steps {
-                sh 'podman push ${IMAGE_NAME}:${env.BUILD_ID} docker://${REGISTRY}/${IMAGE_NAME}:${env.BUILD_ID}'
-                sh 'podman push ${IMAGE_NAME}:latest docker://${REGISTRY}/${IMAGE_NAME}:latest'
+                sh 'pnpm lint'
             }
         }
-        */
 
-       /*
-       // Etapa opcional para desplegar usando podman-compose o scripts
-       stage('Deploy') {
-           steps {
-               sh 'podman-compose up -d'
-           }
-       }
-       */
+        stage('Unit and integration tests') {
+            steps {
+                sh 'pnpm exec jest --runInBand'
+            }
+        }
+
+        stage('Build API') {
+            steps {
+                sh 'pnpm build'
+            }
+        }
+
+        stage('Build OCI image') {
+            steps {
+                sh '''
+                    set -eu
+                    podman build --target runtime --tag "localhost/${IMAGE_NAME}:${BUILD_NUMBER}" .
+                    mkdir -p artifacts
+                    podman save --format oci-archive \
+                        --output "artifacts/${IMAGE_NAME}-${BUILD_NUMBER}.oci.tar" \
+                        "localhost/${IMAGE_NAME}:${BUILD_NUMBER}"
+                '''
+            }
+        }
     }
 
     post {
-        always {
-            // Limpia el workspace al terminar
-            cleanWs()
-        }
         success {
-            echo '¡Pipeline ejecutado con éxito!'
+            archiveArtifacts artifacts: "artifacts/${IMAGE_NAME}-${BUILD_NUMBER}.oci.tar", fingerprint: true
         }
-        failure {
-            echo 'Error en la ejecución del pipeline. Revisa los logs.'
+        always {
+            sh 'podman image rm -f "localhost/${IMAGE_NAME}:${BUILD_NUMBER}" 2>/dev/null || true'
+            cleanWs()
         }
     }
 }

@@ -38,6 +38,7 @@ import { SemesterBudgetsModule } from './semester-budgets/semester-budgets.modul
 import { TitulationsModule } from './titulations/titulations.module';
 import { EditorialModule } from './editorial/editorial.module';
 import { SystemAuditModule } from './system-audit/system-audit.module';
+import { OpenApiController } from './openapi/openapi.controller';
 
 const devProviders =
   process.env.NODE_ENV !== 'production'
@@ -89,7 +90,7 @@ const devProviders =
     SystemAuditModule,
     HealthModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, OpenApiController],
   providers: [
     AppService,
     AppResolver,

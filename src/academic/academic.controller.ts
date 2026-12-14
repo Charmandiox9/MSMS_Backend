@@ -11,6 +11,7 @@ import {
 import { Transform } from 'class-transformer';
 import { IsDateString, IsNotEmpty, IsString, MaxLength } from 'class-validator';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { Base64WorkbookDto } from '../common/dto/base64-workbook.dto';
 import { AcademicService } from './academic.service';
 import { ListTeachersQueryDto } from './list-teachers-query.dto';
 import { UpdateCourseDto } from './update-course.dto';
@@ -80,6 +81,12 @@ export class AcademicController {
   importRoster(@Body() body: CsvImportDto) {
     return this.service.importTeacherRoster(body.csv);
   }
+
+  @Post('import-roster-xlsx')
+  @Roles(...ACADEMIC_REPOSITORY_ROLES)
+  importRosterXlsx(@Body() body: Base64WorkbookDto) {
+    return this.service.importTeacherRosterXlsx(body.fileBase64);
+  }
 }
 
 @Controller('academic/courses')
@@ -107,6 +114,11 @@ export class AcademicCoursesController {
   @Post('import-csv')
   importCourseSchedules(@Body() body: CsvImportDto) {
     return this.service.importCourseSchedules(body.csv);
+  }
+
+  @Post('import-xlsx')
+  importCourseSchedulesXlsx(@Body() body: Base64WorkbookDto) {
+    return this.service.importCourseSchedulesXlsx(body.fileBase64);
   }
 }
 

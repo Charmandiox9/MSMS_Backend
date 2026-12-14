@@ -15,6 +15,7 @@ import {
   StudentCourseAttemptInputDto,
 } from './students.dto';
 import { parseStudentCsv } from './student-csv';
+import { workbookToCsv } from '../common/utils/workbook-to-csv';
 
 const currentEnrollments = {
   where: { semester: { isActive: true } },
@@ -662,6 +663,13 @@ export class StudentsService {
         addedEnrollments: links.count,
         semesterId: input.semesterId ?? null,
       };
+    });
+  }
+
+  async importXlsx(input: { fileBase64: string; semesterId?: string }) {
+    return this.importCsv({
+      csv: await workbookToCsv(input.fileBase64),
+      ...(input.semesterId ? { semesterId: input.semesterId } : {}),
     });
   }
 }
