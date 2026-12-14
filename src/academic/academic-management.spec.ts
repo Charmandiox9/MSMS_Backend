@@ -211,6 +211,28 @@ describe('Gestión individual de docentes y asignaturas', () => {
       where: { id: { in: ['assignment'] } },
     });
   });
+  it('rechaza una edición que asignaría horarios superpuestos antes de cambiar vínculos', async () => {
+    const secondCourse = { ...course, id: 'course-2', name: 'Oceanografía' };
+    prisma.courseSchedule.findMany
+      .mockResolvedValueOnce([
+        { nrc: '10001', course },
+        { nrc: '10002', course: secondCourse },
+      ])
+      .mockResolvedValueOnce([
+        { nrc: '10001', day: 'Lunes', block: 'A' },
+        { nrc: '10002', day: 'Lunes', block: 'A' },
+      ]);
+
+    await expect(
+      service.updateTeacher(teacherId, {
+        ...profile,
+        semesterId,
+        nrcs: ['10001', '10002'],
+      }),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.teachingAssignment.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.teachingAssignment.create).not.toHaveBeenCalled();
+  });
   it('rechaza vínculos a NRC de otros semestres, semestre cambiado y datos incompletos', async () => {
     await expect(
       service.updateTeacher(teacherId, {
@@ -441,6 +463,32 @@ describe('Gestión individual de docentes y asignaturas', () => {
     expect(prisma.teachingAssignment.deleteMany).toHaveBeenCalledWith({
       where: { id: { in: ['assignment'] } },
     });
+  });
+  it('rechaza asignar un NRC que se superpone con otro curso del docente', async () => {
+    const secondCourse = { ...course, id: 'course-2', name: 'Oceanografía' };
+    prisma.teachingAssignment.findMany
+      .mockResolvedValueOnce([
+        {
+          nrc: '10002',
+          course: secondCourse,
+          teacher: { id: teacherId, name: profile.name, email: profile.email },
+        },
+      ])
+      .mockResolvedValueOnce([{ teacherId, nrc: '10002' }]);
+    prisma.courseSchedule.findMany
+      .mockResolvedValueOnce([{ nrc: '10001', course }])
+      .mockResolvedValueOnce([
+        { nrc: '10001', day: 'Lunes', block: 'A' },
+        { nrc: '10002', day: 'Lunes', block: 'A' },
+      ]);
+
+    await expect(
+      service.setCourseTeachers('10001', {
+        semesterId,
+        teacherIds: [teacherId],
+      }),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.teachingAssignment.create).not.toHaveBeenCalled();
   });
   it('no elimina vínculos con ayudantías asociadas desde ninguna vista', async () => {
     prisma.teachingAssignment.findMany.mockResolvedValue([

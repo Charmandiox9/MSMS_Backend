@@ -872,6 +872,32 @@ Total estimado: $165.000`),
     expect(query.where?.startsOn).toEqual({ lte: new Date('2026-10-04') });
     expect(query.where?.OR).toHaveLength(5);
   });
+  it('exports every assistantship matching the filters without pagination', async () => {
+    prisma.assistantship.findMany.mockResolvedValue([record]);
+    const filters = Object.assign(new AssistantshipFilters(), {
+      semesterId: 'semester',
+      teacherId: 'teacher',
+      state: AssistantshipState.ACTIVE,
+      search: 'BIO',
+    });
+
+    const result = await service.export(filters);
+
+    expect(result).toHaveLength(1);
+    expect(prisma.assistantship.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          semesterId: 'semester',
+          teachingAssignment: { teacherId: 'teacher' },
+          startsOn: { lte: new Date('2026-10-04') },
+        }),
+        include: expect.any(Object),
+      }),
+    );
+    const query = prisma.assistantship.findMany.mock.calls[0][0];
+    expect(query).not.toHaveProperty('skip');
+    expect(query).not.toHaveProperty('take');
+  });
   it.each([
     ['2026-11-01', '2026-12-31', AssistantshipState.SCHEDULED],
     ['2026-08-01', '2026-09-30', AssistantshipState.COMPLETED],

@@ -21,6 +21,8 @@ export class AssistantshipsGuard implements CanActivate {
       'assistantshipAssignments',
       'assistantshipTariffs',
       'assistantshipBudgetSummary',
+      'exportCsvData',
+      'exportExcel',
     ].includes(context.getHandler().name);
     const authorized = await this.prisma.user.findFirst({
       where: {

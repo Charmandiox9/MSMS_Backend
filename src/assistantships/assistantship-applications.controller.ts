@@ -31,8 +31,13 @@ import {
   AssistantshipApplicationReportQuery,
   AssistantshipApplicationSubmissionDto,
 } from './assistantship-applications.dto';
-import { AssistantshipApplicationReportService } from './assistantship-application-report.service';
-import { AssistantshipApplicationsService } from './assistantship-applications.service';
+import {
+  AssistantshipApplicationReportService,
+} from './assistantship-application-report.service';
+import {
+  AssistantshipApplicationsService,
+  CertificateAccessMode,
+} from './assistantship-applications.service';
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
@@ -93,6 +98,19 @@ export class AssistantshipApplicationsController {
   @Header('Cache-Control', 'private, no-store')
   detail(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.detail(id);
+  }
+
+  @UseGuards(AssistantshipsGuard)
+  @Get(':id/certificate-url')
+  @Header('Cache-Control', 'private, no-store')
+  certificateUrl(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('mode', new ParseEnumPipe(CertificateAccessMode, { optional: true }))
+    mode?: CertificateAccessMode,
+  ) {
+    return mode
+      ? this.service.getCertificateUrl(id, mode)
+      : this.service.getCertificateUrl(id);
   }
 
   @UseGuards(AssistantshipsGuard)

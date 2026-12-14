@@ -48,6 +48,9 @@ export interface PresignedDownload {
   expiresIn: number;
 }
 
+export type PrivateStorageScope =
+  'titulation-attachments' | 'research-output-attachments';
+
 @Injectable()
 export class StorageService implements OnModuleDestroy {
   private readonly provider: string;
@@ -366,8 +369,9 @@ export class StorageService implements OnModuleDestroy {
     fileName: string,
     contentType: string,
     body: Buffer,
+    scope: PrivateStorageScope = 'titulation-attachments',
   ): Promise<string> {
-    const key = this.buildObjectKey(fileName, 'titulation-attachments');
+    const key = this.buildObjectKey(fileName, scope);
     await this.uploadFile(key, contentType, body, new AbortController().signal);
     return key;
   }
