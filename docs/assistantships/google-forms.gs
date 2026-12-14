@@ -98,7 +98,10 @@ function entregarPostulacion_(form, response) {
       throw new Error('Falta la respuesta a ' + title + '. Revisa el título de la pregunta.');
     payload[field] = answers[title].trim();
   }
-  if (answers[INDUCTION_QUESTION_TITLE] === 'Sí') {
+  const inductionAnswer = typeof answers[INDUCTION_QUESTION_TITLE] === 'string'
+    ? answers[INDUCTION_QUESTION_TITLE].trim().toLowerCase()
+    : '';
+  if (inductionAnswer === 'sí' || inductionAnswer === 'si') {
     const files = answers[CERTIFICATE_QUESTION_TITLE];
     if (!Array.isArray(files) || files.length !== 1 || typeof files[0] !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(files[0]))
       throw new Error('Se requiere un archivo de certificado de inducción. Revisa la pregunta de carga.');
