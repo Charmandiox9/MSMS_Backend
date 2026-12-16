@@ -582,13 +582,8 @@ export class AssistantshipsService {
     input: RegisterAssistantshipInput,
   ): Promise<AssistantshipView> {
     const { record, view } = await this.save(input);
-    if (!input.notifySchedule) return view;
-    if (
-      !this.config.get<string>('RESEND_API_KEY') ||
-      !this.config.get<string>('NOTIFICATIONS_FROM')
-    )
-      return { ...view, scheduleNotificationSent: false };
-
+    const notifyTeacher = Boolean(input.applicationId && input.notifyTeacher);
+    if (!input.notifySchedule && !notifyTeacher) return view;
     const dayNames = [
       'lunes',
       'martes',
@@ -612,30 +607,44 @@ export class AssistantshipsService {
         dateStyle: 'long',
         timeZone: 'UTC',
       }).format(new Date(value));
-    const { paymentMonths, totalAmountLabel } = estimatedPaymentSummary(
-      record,
-      view.estimatedAmountClp,
-    );
-    try {
-      await this.notifications.send(
-        assistantshipScheduleEmail({
-          to: view.assistantEmail,
-          courseName: view.courseName,
-          semesterName: view.semesterName,
-          startsOnLabel: date(view.startsOn),
-          endsOnLabel: date(view.endsOn ?? input.endsOn),
-          schedules,
-          paymentMonths,
-          totalAmountLabel,
-        }),
-      );
-      return { ...view, scheduleNotificationSent: true };
-    } catch {
-      this.logger.warn(
-        'No se pudo enviar el horario de la ayudantía registrada',
-      );
-      return { ...view, scheduleNotificationSent: false };
+    const context = {
+      courseName: view.courseName,
+      semesterName: view.semesterName,
+      startsOnLabel: date(view.startsOn),
+      endsOnLabel: date(view.endsOn ?? input.endsOn),
+      schedules,
+    };
+    const send = async (message: ReturnType<typeof assistantshipScheduleEmail>) => {
+      if (!this.config.get<string>('RESEND_API_KEY') ||
+          !this.config.get<string>('NOTIFICATIONS_FROM')) return false;
+      try {
+        await this.notifications.send(message);
+        return true;
+      } catch {
+        this.logger.warn('No se pudo enviar el horario de la ayudantía registrada');
+        return false;
+      }
+    };
+    if (input.notifySchedule) {
+      view.scheduleNotificationSent = await send(assistantshipScheduleEmail({
+        ...context,
+        to: view.assistantEmail,
+        ...estimatedPaymentSummary(record, view.estimatedAmountClp),
+      }));
     }
+    if (notifyTeacher) {
+      const assignment = record.teachingAssignment;
+      view.teacherNotificationSent = assignment?.teacher.email && assignment.nrc
+        ? await send(assistantshipScheduleEmail({
+            ...context,
+            to: assignment.teacher.email,
+            teacherContext: { assistantName: view.assistantName, nrc: assignment.nrc },
+            paymentMonths: [],
+            totalAmountLabel: null,
+          }))
+        : false;
+    }
+    return view;
   }
   async update(
     id: string,
@@ -1020,7 +1029,14 @@ export class AssistantshipsService {
             approvedOn,
             startsOn,
             endsOn,
-            weeklyHours: input.weeklyHours ?? null,
+            weeklyHours: usesScheduledAssistantshipTariff(tariffSnapshot.tariffBasis)
+              ? new Prisma.Decimal(
+                  schedules.reduce(
+                    (sum, block) => sum + (block.endsAtMinute - block.startsAtMinute),
+                    0,
+                  ),
+                ).div(60).toDecimalPlaces(2)
+              : input.weeklyHours,
             tariffId: tariff!.id,
             ...tariffSnapshot,
             schedules: {

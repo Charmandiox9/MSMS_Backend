@@ -56,7 +56,7 @@ describe('Postulaciones de ayudantía', () => {
     updateMany: jest.fn(),
   };
   const student = { findUnique: jest.fn() };
-  const teachingAssignment = { findUnique: jest.fn() };
+  const teachingAssignment = { findUnique: jest.fn(), findMany: jest.fn() };
   const transact = jest.fn();
   const config = new ConfigService({
     ASSISTANTSHIP_FORMS_WEBHOOK_SECRET: 'forms-secret-test',
@@ -102,6 +102,7 @@ describe('Postulaciones de ayudantía', () => {
     });
     app.updateMany.mockResolvedValue({ count: 1 });
     teachingAssignment.findUnique.mockResolvedValue(assignment);
+    teachingAssignment.findMany.mockResolvedValue([]);
   });
 
   it('protects the webhook and deduplicates retries with a normalized student link', async () => {
@@ -134,8 +135,44 @@ describe('Postulaciones de ayudantía', () => {
     ).resolves.toMatchObject({ duplicate: true });
   });
 
+  it.each([
+    ['  ASIGNATÚRA   vinculada  ', { not: '' }],
+    ['Asignatura vinculada · NRC 10001', '10001'],
+    ['Asignatura vinculada (NRC: 10001)', '10001'],
+    ['Asignatura vinculada - NRC 10001', '10001'],
+  ] as const)('matches a unique active assignment for %s', async (subject, nrc) => {
+    teachingAssignment.findMany.mockResolvedValue([assignment]);
+    await service.receive({ ...form, subject });
+    expect(teachingAssignment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { semester: { isActive: true }, teacher: { isActive: true }, nrc },
+      }),
+    );
+    expect(app.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        subject,
+        semesterId: assignment.semesterId,
+        teachingAssignmentId: assignment.id,
+      }),
+    }));
+  });
+
+  it.each([
+    { subject: 'Asignatura vinculada', candidates: [assignment, { ...assignment, id: 'other', nrc: '2' }] },
+    { subject: 'Asignatura vinculada · NRC 10001', candidates: [assignment, { ...assignment, id: 'other' }] },
+    { subject: 'Otra asignatura · NRC 10001', candidates: [assignment] },
+    { subject: 'Asignatura vinculada · NRC 99999', candidates: [] },
+    { subject: 'Asignatura', candidates: [assignment] },
+  ])('leaves ambiguous or unmatched $subject for manual review', async ({ subject, candidates }) => {
+    teachingAssignment.findMany.mockResolvedValue(candidates);
+    await service.receive({ ...form, subject });
+    expect(app.create.mock.calls[0][0].data).not.toHaveProperty('teachingAssignmentId');
+    expect(app.create.mock.calls[0][0].data).not.toHaveProperty('semesterId');
+  });
+
   it('links incoming responses to the semester of the exact teaching assignment', async () => {
     await service.receive({ ...form, teachingAssignmentId: assignment.id });
+    expect(teachingAssignment.findMany).not.toHaveBeenCalled();
     expect(app.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
