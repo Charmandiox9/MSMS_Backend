@@ -16,6 +16,8 @@ export enum CertificateAccessMode {
 }
 import {
   applicationAssignmentSelect,
+  courseNameKey,
+  parseApplicationSubject,
   presentApplicationAssignment,
 } from './assistantship-application-assignment';
 import type {
@@ -97,7 +99,9 @@ export class AssistantshipApplicationsService {
         where: { email: studentEmail },
         select: { id: true },
       }),
-      teachingAssignmentId ? this.getAssignment(teachingAssignmentId) : null,
+      teachingAssignmentId
+        ? this.getAssignment(teachingAssignmentId)
+        : this.matchActiveAssignment(response.subject),
     ]);
     try {
       await this.prisma.assistantshipApplication.create({
@@ -301,6 +305,28 @@ export class AssistantshipApplicationsService {
     if (!result.count)
       throw new ConflictException({ code: 'APPLICATION_DECISION_CONFLICT' });
     return this.detail(id);
+  }
+
+  private async matchActiveAssignment(subject: string) {
+    const { courseName, nrc } = parseApplicationSubject(subject);
+    const key = courseNameKey(courseName);
+    if (!key) return null;
+    const candidates = await this.prisma.teachingAssignment.findMany({
+      where: {
+        semester: { isActive: true },
+        teacher: { isActive: true },
+        nrc: nrc ?? { not: '' },
+      },
+      select: {
+        id: true,
+        semesterId: true,
+        course: { select: { name: true } },
+      },
+    });
+    const matches = candidates.filter(
+      ({ course }) => courseNameKey(course.name) === key,
+    );
+    return matches.length === 1 ? matches[0] : null;
   }
 
   private async getAssignment(id: string) {

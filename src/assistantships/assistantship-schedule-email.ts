@@ -19,6 +19,7 @@ export function assistantshipScheduleEmail({
   startsOnLabel,
   endsOnLabel,
   schedules,
+  teacherContext,
   paymentMonths,
   totalAmountLabel,
 }: {
@@ -28,18 +29,22 @@ export function assistantshipScheduleEmail({
   startsOnLabel: string;
   endsOnLabel: string;
   schedules: readonly ScheduleEmailItem[];
+  teacherContext?: { assistantName: string; nrc: string };
   paymentMonths: readonly ScheduleEmailPaymentMonth[];
   totalAmountLabel: string | null;
 }): NotificationMessage {
   const subject = 'Horario de ayudantía confirmado';
-  const intro = `Se confirmó el horario de tu ayudantía de ${courseName} para el semestre ${semesterName}.`;
+  const intro = teacherContext
+    ? `Se confirmó la ayudantía de ${teacherContext.assistantName} en ${courseName} (NRC ${teacherContext.nrc}) para el semestre ${semesterName}.`
+    : `Se confirmó el horario de tu ayudantía de ${courseName} para el semestre ${semesterName}.`;
   const periodLine = `Vigencia: ${startsOnLabel} al ${endsOnLabel}.`;
   const scheduleTextLines = schedules.map(
     ({ dayName, timeRange, location }) =>
       `- ${dayName} ${timeRange}${location ? ` · ${location}` : ''}`,
   );
+  const includePayments = !teacherContext && totalAmountLabel && paymentMonths.length;
   const paymentTextLines =
-    totalAmountLabel && paymentMonths.length
+    includePayments
       ? [
           '',
           'Desglose mensual del pago estimado (CLP)',
@@ -70,7 +75,7 @@ export function assistantshipScheduleEmail({
     .join('');
 
   const paymentHtml =
-    totalAmountLabel && paymentMonths.length
+    includePayments
       ? `<div style="margin:22px 0 0">` +
         `<h2 style="margin:0 0 10px;font-size:15px;color:#12334f">Desglose mensual del pago estimado (CLP)</h2>` +
         `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;border:1px solid #d6e2ec;border-radius:8px;overflow:hidden">` +
@@ -115,8 +120,9 @@ export function assistantshipScheduleEmail({
     badge: { label: 'Horario confirmado', tone: 'teal' },
     title: courseName,
     bodyHtml,
-    callout:
-      'Conserva este correo como respaldo de tu horario confirmado y estimación de pago.',
+    callout: teacherContext
+      ? 'Conserva este correo como respaldo del horario de la ayudantía.'
+      : 'Conserva este correo como respaldo de tu horario confirmado y estimación de pago.',
   });
 
   return { to, subject, text, html };

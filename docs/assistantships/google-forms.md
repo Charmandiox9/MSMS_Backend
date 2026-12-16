@@ -37,7 +37,13 @@ Si el formulario ya tiene la pregunta de inducción, aplica primero la migració
 4. Ejecuta `instalarTriggerPostulaciones` y autoriza el activador desde la cuenta propietaria o encargada. Envía una respuesta de prueba desde la vista de usuario y comprueba que aparece en la bandeja. El identificador de formulario y respuesta evita duplicados al reenviar.
 5. Para recuperar una respuesta individual, agrega su ID de Google Forms a la propiedad `MARSYS_RETRY_RESPONSE_ID` y ejecuta `reenviarPostulacionPorId`. Consulta los errores de activación desde **Ejecuciones** en Apps Script.
 
-La API busca una ficha por correo normalizado. Las respuestas sin coincidencia quedan disponibles para revisión y pueden vincularse cuando se registra la ayudantía. La convocatoria se identifica por semestre. Si la integración proporciona un `teachingAssignmentId`, la API obtiene el semestre de esa asignación. La bandeja admite asociar manualmente las respuestas existentes que solo traen el nombre de la asignatura.
+La API busca una ficha por correo normalizado. Las respuestas sin coincidencia quedan disponibles para revisión y pueden vincularse cuando se registra la ayudantía. La convocatoria se identifica por semestre. Si la integración proporciona un `teachingAssignmentId`, la API obtiene el semestre de esa asignación. Si no se proporciona el identificador, MARSYS busca una carga con docente activo y NRC en el semestre activo al recibir la respuesta.
+
+## Opciones de asignatura en Forms
+
+Conserva el título **Asignatura a la que postula como ayudante**. El script identifica la pregunta por el título y envía la opción completa como `subject`. En **Varias opciones** usa una opción por sección, por ejemplo **Biología Marina I · NRC 12345**. Actualiza las opciones al cambiar el semestre. El script también admite el nombre solo.
+
+MARSYS compara el nombre completo sin distinguir mayúsculas, tildes ni espacios repetidos. Si la opción trae NRC, exige que también coincida y conserva los ceros iniciales. Vincula únicamente cuando queda una sola carga. Si dos docentes comparten la misma asignatura y NRC, o si el NRC no corresponde al nombre, se requiere revisión manual. Se conserva el texto original. Reenviar una respuesta ya registrada no recalcula el vínculo.
 
 Coordinación registra la decisión comunicada por el docente. Aprobar requiere vincular la postulación a la asignación exacta y deja un registro pendiente de completar. En el registro formal se confirma la ficha y se cargan NRC, vigencia, tarifa, horas y horario según las reglas vigentes. Registrar una decisión no envía correo. El informe de postulantes se filtra por semestre, NRC, asignación y un estado por consulta. Incluye nombre, carrera declarada y PPA.
 
@@ -45,7 +51,7 @@ Consulta la documentación de Google sobre [activadores instalables](https://dev
 
 ## Selección y comunicación
 
-1. En **Ayudantías → Postulaciones de ayudantía**, vincula cada postulación con su asignación docente si llegó como texto.
+1. En **Ayudantías → Postulaciones de ayudantía**, revisa las cargas vinculadas y completa las que aparecen sin NRC. Para exportar todo el estado seleccionado, elige CSV, Excel o **Imprimir o guardar PDF**.
 2. Abre **Nómina de postulantes pendientes**, elige semestre y NRC y confirma el docente cuando el NRC sea compartido. Comparte la tabla imprimible o el CSV con el docente por el canal institucional.
 3. Registra el resultado de la selección en la postulación. Consulta aprobadas y rechazadas por separado. La decisión no envía correos.
 4. Completa las ayudantías aprobadas con fechas, horario y una tarifa por horas programadas. Desde una postulación aprobada, abre **Revisar carga y correo**, verifica el desglose y pulsa **Confirmar carga**.
