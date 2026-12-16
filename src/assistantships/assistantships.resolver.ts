@@ -19,6 +19,7 @@ import { GraphQLError } from 'graphql';
 import { IsUUID } from 'class-validator';
 import { ArgsType, Field } from '@nestjs/graphql';
 import {
+  AssistantshipResendArgs,
   AssistantshipAssignmentOption,
   AssistantshipFilters,
   AssistantshipOptions,
@@ -142,6 +143,11 @@ export class AssistantshipsResolver {
   @Mutation(() => Boolean)
   deleteAssistantshipTariff(@Args() args: AssistantshipIdArgs) {
     return this.service.deleteTariff(args.id);
+  }
+
+  @Mutation(() => Boolean)
+  resendAssistantshipSchedule(@Args() args: AssistantshipResendArgs) {
+    return this.service.resendSchedule(args.id, args.recipient);
   }
 
   @Mutation(() => AssistantshipView)

@@ -6,6 +6,7 @@ import { AssistantshipsService } from './assistantships.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SemesterBudgetsService } from '../semester-budgets/semester-budgets.service';
 import {
+  AssistantshipEmailRecipient,
   AssistantshipFilters,
   AssistantshipState,
   RegisterAssistantshipInput,
@@ -178,6 +179,45 @@ describe('AssistantshipsService', () => {
     service = module.get(AssistantshipsService);
   });
   afterEach(() => jest.useRealTimers());
+
+  it.each([AssistantshipEmailRecipient.STUDENT, AssistantshipEmailRecipient.TEACHER])(
+    'resends only the selected %s message from the stored schedule',
+    async (recipient) => {
+      prisma.assistantship.findUnique.mockResolvedValue({
+        ...record, schedules: validInput().schedules,
+      });
+      await expect(service.resendSchedule(record.id, recipient)).resolves.toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      const message = send.mock.calls[0][0] as { to: string; text: string; html: string };
+      expect(message.text).toContain('lunes 08:10–09:40');
+      if (recipient === AssistantshipEmailRecipient.TEACHER) {
+        expect(message.to).toBe(assignment.teacher.email);
+        expect(message.text + message.html).not.toMatch(/CLP|pago|student@example/);
+      } else {
+        expect(message.to).toBe(assistant.email);
+        expect(message.text).toContain('Total estimado');
+      }
+      expect(transaction.assistantship.create).not.toHaveBeenCalled();
+      expect(transaction.assistantship.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('never substitutes a student for a missing teacher and reports delivery failures', async () => {
+    const saved = { ...record, schedules: validInput().schedules, teachingAssignment: null };
+    prisma.assistantship.findUnique.mockResolvedValue(saved);
+    await expect(service.resendSchedule(record.id, AssistantshipEmailRecipient.TEACHER)).resolves.toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    send.mockRejectedValueOnce(new Error('offline'));
+    await expect(service.resendSchedule(record.id, AssistantshipEmailRecipient.STUDENT)).resolves.toBe(false);
+  });
+
+  it('rejects missing or incomplete records without sending', async () => {
+    prisma.assistantship.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(record);
+    const resend = () => service.resendSchedule(record.id, AssistantshipEmailRecipient.STUDENT);
+    await expect(resend()).rejects.toMatchObject({ status: 404 });
+    await expect(resend()).rejects.toMatchObject({ status: 400 });
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it('sends the confirmed schedule only after registering the assistantship', async () => {
     transaction.assistantship.create.mockResolvedValue({

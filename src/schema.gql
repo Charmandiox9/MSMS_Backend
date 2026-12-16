@@ -617,6 +617,7 @@ enum EditorialFormat {
 type Mutation {
   saveAssistantshipTariff(input: SaveAssistantshipTariffInput!): AssistantshipTariffOption!
   deleteAssistantshipTariff(id: ID!): Boolean!
+  resendAssistantshipSchedule(id: ID!, recipient: AssistantshipEmailRecipient!): Boolean!
   registerAssistantship(input: RegisterAssistantshipInput!): AssistantshipView!
   updateAssistantship(id: ID!, input: RegisterAssistantshipInput!): AssistantshipView!
   createEditorialEntry(kind: EditorialKind!): EditorialManagedEntry!
@@ -633,6 +634,11 @@ input SaveAssistantshipTariffInput {
   monthlyRateClp: Float!
   basis: AssistantshipTariffBasis
   referenceMonthlyHours: Float
+}
+
+enum AssistantshipEmailRecipient {
+  STUDENT
+  TEACHER
 }
 
 input RegisterAssistantshipInput {
