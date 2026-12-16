@@ -1029,7 +1029,14 @@ export class AssistantshipsService {
             approvedOn,
             startsOn,
             endsOn,
-            weeklyHours: input.weeklyHours ?? null,
+            weeklyHours: usesScheduledAssistantshipTariff(tariffSnapshot.tariffBasis)
+              ? new Prisma.Decimal(
+                  schedules.reduce(
+                    (sum, block) => sum + (block.endsAtMinute - block.startsAtMinute),
+                    0,
+                  ),
+                ).div(60).toDecimalPlaces(2)
+              : input.weeklyHours,
             tariffId: tariff!.id,
             ...tariffSnapshot,
             schedules: {

@@ -522,6 +522,25 @@ describe('AssistantshipsService', () => {
       response: { code: 'ASSIGNMENT_NOT_FOUND' },
     });
   });
+  it('sums the weekly minutes before rounding for a monthly reference tariff', async () => {
+    transaction.assistantshipTariff.findFirst.mockResolvedValueOnce({
+      ...record.tariff,
+      basis: 'SCHEDULED_MONTHLY_REFERENCE',
+      referenceMonthlyHours: new Prisma.Decimal(12),
+    });
+    await service.register({
+      ...validInput(),
+      schedules: [1, 3].map((weekday) => ({
+        weekday, startsAtMinute: 480, endsAtMinute: 530,
+      })),
+    });
+    expect(transaction.assistantship.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ weeklyHours: new Prisma.Decimal(1.67) }),
+      }),
+    );
+  });
+
   it('rejects inactive teachers', async () => {
     transaction.teachingAssignment.findUnique.mockResolvedValue({
       ...assignment,
@@ -627,6 +646,7 @@ describe('AssistantshipsService', () => {
       expect(transaction.assistantship.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
+            weeklyHours: new Prisma.Decimal(1.5),
             hasInductionCertificate: Boolean(inductionCertificateFileId),
           }),
         }),
