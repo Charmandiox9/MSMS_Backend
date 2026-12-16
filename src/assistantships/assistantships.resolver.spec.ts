@@ -11,6 +11,8 @@ import { AssistantshipsGuard } from './assistantships.guard';
 import { AssistantshipsResolver } from './assistantships.resolver';
 import { AssistantshipsService } from './assistantships.service';
 import {
+  AssistantshipEmailRecipient,
+  AssistantshipResendArgs,
   AssistantshipFilters,
   AssistantshipStudentsArgs,
   RegisterAssistantshipInput,
@@ -24,6 +26,7 @@ describe('AssistantshipsResolver contract', () => {
     students: jest.fn(),
     careerCourses: jest.fn(),
     assignments: jest.fn(),
+    resendSchedule: jest.fn(),
     register: jest.fn(),
     update: jest.fn(),
   };
@@ -49,6 +52,13 @@ describe('AssistantshipsResolver contract', () => {
   it('supplies pagination defaults when filters are absent', () => {
     void resolver.assistantships();
     expect(service.list).toHaveBeenCalledWith({ page: 1, pageSize: 20 });
+  });
+  it('validates the ID and recipient and delegates the resend', () => {
+    const args = plainToInstance(AssistantshipResendArgs, { id: 'bad', recipient: 'other' });
+    expect(validateSync(args).map(error => error.property)).toEqual(['id', 'recipient']);
+    const id = '11111111-1111-4111-8111-111111111111';
+    void resolver.resendAssistantshipSchedule({ id, recipient: AssistantshipEmailRecipient.TEACHER });
+    expect(service.resendSchedule).toHaveBeenCalledWith(id, 'TEACHER');
   });
   it('delegates single assistantship lookup to the service', () => {
     void resolver.assistantship({ id: 'assistantship-123' });
@@ -159,6 +169,8 @@ describe('Assistantships GraphQL schema', () => {
         .registerAssistantship.type.toString(),
     ).toBe('AssistantshipView!');
     expect(schema.getType('RegisterAssistantshipInput')).toBeDefined();
+    const resend = schema.getMutationType()!.getFields().resendAssistantshipSchedule;
+    expect(resend.args.map(arg => arg.type.toString())).toEqual(['ID!', 'AssistantshipEmailRecipient!']);
     await module.close();
   });
 });

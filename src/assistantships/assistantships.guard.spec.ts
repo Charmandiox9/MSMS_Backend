@@ -58,8 +58,8 @@ describe('AssistantshipsGuard', () => {
       ).toContain('ACADEMIC_RECORDS_VIEW');
     },
   );
-  it.each(['assistantshipStudents', 'assistantshipCareerCourses'])(
-    'requires management permission for registration lookup %s',
+  it.each(['assistantshipStudents', 'assistantshipCareerCourses', 'resendAssistantshipSchedule'])(
+    'requires management permission for %s',
     async (handler) => {
       findFirst.mockResolvedValue({ id: 'user' });
       await guard.canActivate(context({ id: 'user' }, handler));
