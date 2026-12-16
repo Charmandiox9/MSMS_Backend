@@ -16,7 +16,7 @@ const assignment = {
   courseId: 'course',
   semesterId: 'semester',
   nrc: '12345',
-  teacher: { name: 'Docente', isActive: true },
+  teacher: { name: 'Docente', email: 'teacher@example.test', isActive: true },
   course: { name: 'Biología', code: 'BIO101' },
   semester: {
     id: 'semester',
@@ -581,13 +581,19 @@ describe('AssistantshipsService', () => {
     expect(transaction.student.update).not.toHaveBeenCalled();
   });
 
-  it.each([null, 'drive_file-id'])(
+  it.each([
+    { certificate: null, notifyTeacher: false, fail: false },
+    { certificate: 'drive_file-id', notifyTeacher: true, fail: false },
+    { certificate: null, notifyTeacher: true, fail: true },
+  ])(
     'records the presence of certificate %s and emails the schedule after linking an approved application',
-    async (inductionCertificateFileId) => {
+    async ({ certificate: inductionCertificateFileId, notifyTeacher, fail }) => {
+      if (fail) send.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Provider unavailable'));
       const input = {
         ...validInput(),
         applicationId: 'application-1',
         notifySchedule: true,
+        notifyTeacher,
       };
       transaction.assistantshipApplication.findUnique.mockResolvedValue({
         id: input.applicationId,
@@ -616,6 +622,7 @@ describe('AssistantshipsService', () => {
       await expect(service.register(input)).resolves.toMatchObject({
         scheduleNotificationSent: true,
         estimatedAmountClp: 165000,
+        ...(notifyTeacher && { teacherNotificationSent: !fail }),
       });
       expect(transaction.assistantship.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -634,7 +641,14 @@ describe('AssistantshipsService', () => {
         },
         data: { assistantshipId: record.id, studentId: input.studentId },
       });
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(notifyTeacher ? 2 : 1);
+      if (notifyTeacher) {
+        const message = send.mock.calls[1][0] as { to: string; text: string; html: string };
+        expect(message.to).toBe(assignment.teacher.email);
+        expect(message.text).toContain('Estudiante en Biología (NRC 12345)');
+        expect(message.text).toContain('lunes 08:10–09:40');
+        expect(message.text + message.html).not.toMatch(/CLP|pago|165.000|student@example/);
+      }
       expect(send).toHaveBeenCalledWith(
         expect.objectContaining({
           to: assistant.email,
