@@ -31,6 +31,20 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
+export enum AssistantshipEmailRecipient {
+  STUDENT = 'STUDENT',
+  TEACHER = 'TEACHER',
+}
+registerEnumType(AssistantshipEmailRecipient, { name: 'AssistantshipEmailRecipient' });
+
+@ArgsType()
+export class AssistantshipResendArgs {
+  @Field(() => ID) @IsUUID() id!: string;
+  @Field(() => AssistantshipEmailRecipient)
+  @IsEnum(AssistantshipEmailRecipient)
+  recipient!: AssistantshipEmailRecipient;
+}
+
 export enum AssistantshipState {
   SCHEDULED = 'SCHEDULED',
   ACTIVE = 'ACTIVE',
